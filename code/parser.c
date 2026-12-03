@@ -1,5 +1,5 @@
 /*
- * parser.c — Découpage d'une ligne en tokens, puis en commande.
+ * parser.c — Découpage d'une ligne en tokens, puis en pipeline.
  *
  * Aucun appel système ici : tout se passe en mode utilisateur (user space).
  * On utilise seulement malloc/realloc/free (fonctions de la libc qui gèrent
@@ -13,6 +13,8 @@
 /* Les différentes sortes de tokens. */
 typedef enum {
     TOK_WORD,         /* un mot : nom de commande, argument, fichier */
+    TOK_PIPE,         /* -> */
+    TOK_BACKGROUND,   /* &  */
     TOK_REDIR_IN,     /* <  */
     TOK_REDIR_OUT,    /* >  */
     TOK_REDIR_APPEND  /* >> */
@@ -39,11 +41,40 @@ static int is_blank(char c)
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-/* Vrai si c commence un opérateur : un mot s'arrête aussi sur ces caractères,
- * ce qui permet d'écrire « say hi>f » sans espaces. */
-static int is_operator_char(char c)
+/*
+ * Vrai si un opérateur commence en p. Un mot s'arrête aussi sur un
+ * opérateur : on peut donc écrire « a->b » ou « say hi>f » sans espaces.
+ * Pour « - », il faut regarder le caractère SUIVANT : « -l » est un mot,
+ * « -> » est le pipe.
+ */
+static int starts_operator(const char *p)
 {
-    return c == '<' || c == '>';
+    return p[0] == '<' || p[0] == '>' || p[0] == '&' ||
+           (p[0] == '-' && p[1] == '>');
+}
+
+/*
+ * Reconnaît l'opérateur qui commence en p, remplit *type et retourne sa
+ * longueur. On teste les opérateurs de 2 caractères (« -> », « >> ») AVANT
+ * celui de 1 caractère (« > ») : sinon « >> » serait lu comme deux « > ».
+ */
+static size_t read_operator(const char *p, token_type_t *type)
+{
+    if (p[0] == '-' && p[1] == '>') {
+        *type = TOK_PIPE;
+        return 2;
+    }
+    if (p[0] == '>' && p[1] == '>') {
+        *type = TOK_REDIR_APPEND;
+        return 2;
+    }
+    if (p[0] == '>')
+        *type = TOK_REDIR_OUT;
+    else if (p[0] == '<')
+        *type = TOK_REDIR_IN;
+    else
+        *type = TOK_BACKGROUND;
+    return 1;
 }
 
 /* Copie les len premiers caractères de start dans une nouvelle chaîne. */
@@ -82,21 +113,6 @@ static int push_token(token_list_t *toks, token_type_t type,
     return 0;
 }
 
-/*
- * Reconnaît l'opérateur qui commence en p. On teste « >> » AVANT « > » :
- * sinon « >> » serait lu comme deux « > ».
- * Remplit *type et retourne la longueur de l'opérateur (1 ou 2).
- */
-static size_t read_operator(const char *p, token_type_t *type)
-{
-    if (p[0] == '>' && p[1] == '>') {
-        *type = TOK_REDIR_APPEND;
-        return 2;
-    }
-    *type = (p[0] == '>') ? TOK_REDIR_OUT : TOK_REDIR_IN;
-    return 1;
-}
-
 static void free_tokens(token_list_t *toks)
 {
     for (int i = 0; i < toks->count; i++)
@@ -115,10 +131,10 @@ static int tokenize(const char *line, token_list_t *toks)
         }
         const char *start = p;
         token_type_t type = TOK_WORD;
-        if (is_operator_char(*p)) {         /* opérateur : < > >> */
+        if (starts_operator(p)) {           /* opérateur : -> < > >> & */
             p += read_operator(p, &type);
         } else {                            /* mot : jusqu'au blanc/opérateur */
-            while (*p != '\0' && !is_blank(*p) && !is_operator_char(*p))
+            while (*p != '\0' && !is_blank(*p) && !starts_operator(p))
                 p++;
         }
         if (push_token(toks, type, start, (size_t)(p - start)) != 0)
@@ -128,8 +144,14 @@ static int tokenize(const char *line, token_list_t *toks)
 }
 
 /* ------------------------------------------------------------------ */
-/* Étape 2 : construire la commande à partir des tokens                */
+/* Étape 2 : construire la pipeline à partir des tokens                */
 /* ------------------------------------------------------------------ */
+
+static int syntax_error(const char *msg)
+{
+    fprintf(stderr, "ocsh: erreur de syntaxe : %s\n", msg);
+    return PARSE_ERR_SYNTAX;
+}
 
 /* Ajoute une copie de word à la fin de cmd->argv (terminé par NULL). */
 static int add_word(command_t *cmd, const char *word)
@@ -154,6 +176,24 @@ static int add_word(command_t *cmd, const char *word)
     return 0;
 }
 
+/* Ajoute une commande vide à la fin de la pipeline. */
+static int add_command(pipeline_t *pl)
+{
+    if (pl->count == pl->cap) {
+        int new_cap = (pl->cap == 0) ? 4 : pl->cap * 2;
+        command_t *tmp = realloc(pl->cmds, new_cap * sizeof(command_t));
+        if (tmp == NULL) {
+            perror("realloc");
+            return -1;
+        }
+        pl->cmds = tmp;
+        pl->cap = new_cap;
+    }
+    memset(&pl->cmds[pl->count], 0, sizeof(command_t));
+    pl->count++;
+    return 0;
+}
+
 /*
  * Enregistre une redirection. Si la même redirection apparaît deux fois
  * (« say x > a > b »), la dernière gagne : on libère l'ancien nom.
@@ -174,51 +214,85 @@ static int set_redirection(command_t *cmd, token_type_t type, const char *file)
     return 0;
 }
 
-/* Parcourt les tokens : un mot va dans argv, un opérateur de redirection
- * doit être suivi d'un mot (le nom du fichier). */
-static int build_command(const token_list_t *toks, command_t *cmd)
+/*
+ * Traite le token n° *i pour la commande en cours (la dernière de pl).
+ * Pour une redirection, consomme aussi le nom de fichier (*i avance).
+ */
+static int handle_token(const token_list_t *toks, int *i, pipeline_t *pl)
 {
-    for (int i = 0; i < toks->count; i++) {
-        const token_t *t = &toks->items[i];
-        if (t->type == TOK_WORD) {
-            if (add_word(cmd, t->text) != 0)
-                return PARSE_ERR_MEM;
-            continue;
-        }
-        /* Opérateur de redirection : le token suivant doit être un mot. */
-        if (i + 1 >= toks->count || toks->items[i + 1].type != TOK_WORD) {
+    const token_t *t = &toks->items[*i];
+    command_t *cur = &pl->cmds[pl->count - 1];
+
+    switch (t->type) {
+    case TOK_WORD:
+        return add_word(cur, t->text) == 0 ? PARSE_OK : PARSE_ERR_MEM;
+    case TOK_PIPE:
+        if (cur->argc == 0)
+            return syntax_error("commande manquante avant « -> »");
+        return add_command(pl) == 0 ? PARSE_OK : PARSE_ERR_MEM;
+    case TOK_BACKGROUND:
+        if (*i != toks->count - 1)
+            return syntax_error("« & » doit être à la fin de la ligne");
+        pl->background = 1;
+        return PARSE_OK;
+    default: /* redirection : le token suivant doit être un mot */
+        if (*i + 1 >= toks->count || toks->items[*i + 1].type != TOK_WORD) {
             fprintf(stderr, "ocsh: erreur de syntaxe : nom de fichier "
                             "attendu après « %s »\n", t->text);
             return PARSE_ERR_SYNTAX;
         }
-        if (set_redirection(cmd, t->type, toks->items[i + 1].text) != 0)
-            return PARSE_ERR_MEM;
-        i++; /* le nom de fichier est consommé */
+        (*i)++; /* le nom de fichier est consommé */
+        return set_redirection(cur, t->type, toks->items[*i].text) == 0
+                   ? PARSE_OK : PARSE_ERR_MEM;
     }
+}
+
+static int build_pipeline(const token_list_t *toks, pipeline_t *pl)
+{
+    if (toks->count == 0)
+        return PARSE_OK; /* ligne vide : pipeline vide (count == 0) */
+    if (add_command(pl) != 0)
+        return PARSE_ERR_MEM;
+
+    for (int i = 0; i < toks->count; i++) {
+        int ret = handle_token(toks, &i, pl);
+        if (ret != PARSE_OK)
+            return ret;
+    }
+    /* Chaque commande doit avoir un nom : refuse « say a -> », « > f », « & » */
+    if (pl->cmds[pl->count - 1].argc == 0)
+        return syntax_error("commande manquante");
     return PARSE_OK;
 }
 
-int parse_line(const char *line, command_t *cmd)
+int parse_line(const char *line, pipeline_t *pl)
 {
-    memset(cmd, 0, sizeof(*cmd)); /* tous les pointeurs à NULL, compteurs à 0 */
+    memset(pl, 0, sizeof(*pl)); /* pointeurs à NULL, compteurs à 0 */
     token_list_t toks = { NULL, 0, 0 };
 
     int ret = PARSE_ERR_MEM;
     if (tokenize(line, &toks) == 0)
-        ret = build_command(&toks, cmd);
+        ret = build_pipeline(&toks, pl);
 
     free_tokens(&toks);   /* les tokens ne servent plus : tout est copié */
     if (ret != PARSE_OK)
-        free_command(cmd);
+        free_pipeline(pl);
     return ret;
 }
 
-void free_command(command_t *cmd)
+static void free_command(command_t *cmd)
 {
     for (int i = 0; i < cmd->argc; i++)
         free(cmd->argv[i]);
     free(cmd->argv); /* free(NULL) est autorisé : rien à faire si vide */
     free(cmd->in_file);
     free(cmd->out_file);
-    memset(cmd, 0, sizeof(*cmd));
+}
+
+void free_pipeline(pipeline_t *pl)
+{
+    for (int i = 0; i < pl->count; i++)
+        free_command(&pl->cmds[i]);
+    free(pl->cmds);
+    memset(pl, 0, sizeof(*pl));
 }

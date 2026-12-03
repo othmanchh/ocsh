@@ -240,6 +240,8 @@ static int bi_info(const command_t *cmd, shell_t *sh)
     for (size_t i = 0; i < NB_ALIASES; i++)
         printf("  %-8s -> %s\n", ALIASES[i].alias, ALIASES[i].real);
     printf("Redirections : cmd > fichier, cmd >> fichier, cmd < fichier\n");
+    printf("Pipe         : cmd1 -> cmd2 -> cmd3\n");
+    printf("Arrière-plan : cmd &\n");
     return 0;
 }
 

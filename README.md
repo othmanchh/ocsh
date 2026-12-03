@@ -14,7 +14,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 |-------|---------|------|
 | 1 | REPL : lecture → découpage → fork → execvp → wait | fait |
 | 2 | Builtins, alias, redirections `>` `>>` `<` | fait |
-| 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | à faire |
+| 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | fait |
 | 4 | Variables et expansion | à faire |
 | 5 | `$(...)`, `.ocshrc`, historique, complétion | à faire |
 | 6 | Mode script (if/for/while), jobs | à faire |
@@ -79,6 +79,34 @@ Les arguments sont transmis tels quels : `list -l` exécute `ls -l`.
 Les espaces sont facultatifs (`say hi>f`). Les redirections marchent aussi
 pour les commandes internes (`say hello > f.txt`).
 
+### Pipes
+
+L'opérateur de pipe est `->` (et non `|`). Il relie la sortie d'une commande
+à l'entrée de la suivante, avec ou sans espaces :
+
+```
+ocsh> show f.txt -> wc -l
+ocsh> say abc->tr a-z A-Z->rev
+ocsh> show f.txt -> wc -l > out.txt
+```
+
+- Le code de retour d'une pipeline est celui de sa **dernière** commande.
+- Une redirection de fichier est prioritaire sur le tube : dans
+  `say hi > f -> wc -c`, `hi` va dans `f` et `wc` lit un tube vide
+  (il affiche 0), comme dans bash.
+- Un builtin dans un pipe (`say a -> wc`) tourne dans un processus fils :
+  `go / -> cat` ne change donc pas le dossier du shell (comme bash).
+
+### Arrière-plan et signaux
+
+- `cmd &` lance la commande sans l'attendre et affiche son PID (`[1234]`,
+  sur stderr). `&` doit être le dernier élément de la ligne.
+- Les tâches terminées sont récupérées par le handler de `SIGCHLD`
+  (`waitpid(-1, …, WNOHANG)` en boucle) : aucun zombie.
+- Ctrl-C tue la commande au premier plan (code 130) mais pas le shell.
+  Au prompt, il réaffiche simplement le prompt. Les tâches en `&` ignorent
+  Ctrl-C. Ctrl-\ (SIGQUIT) est ignoré par le shell.
+
 ## Codes de retour
 
 | Code | Signification |
@@ -96,4 +124,6 @@ pour les commandes internes (`say hello > f.txt`).
   dernière compte : `a` n'est pas créé (bash, lui, crée `a` vide).
 - Une redirection sans commande (`> f`) est refusée (code 2) ; bash, lui,
   crée ou vide le fichier.
+- Pas encore de message quand une tâche en `&` se termine (prévu avec
+  `jobs`).
 - Les messages d'erreur du système (`strerror`) sont en anglais.

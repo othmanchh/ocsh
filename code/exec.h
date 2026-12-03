@@ -1,5 +1,5 @@
 /*
- * exec.h — Exécution d'une commande : builtin, alias ou programme externe.
+ * exec.h — Exécution d'une ligne : builtins, alias, pipes, arrière-plan.
  */
 #ifndef EXEC_H
 #define EXEC_H
@@ -8,14 +8,15 @@
 #include "shell.h"
 
 /*
- * Exécute cmd et retourne son code de retour (qui deviendra $?) :
+ * Exécute la pipeline pl et retourne son code de retour (qui deviendra $?).
+ * Pour « a -> b -> c », c'est le code de la DERNIÈRE commande (c).
+ * Avec « & », retourne 0 immédiatement (sans attendre).
  *   0..255   : code passé à exit() par la commande
  *   1        : échec d'une redirection (fichier introuvable, protégé...)
- *   2        : commande vide (ex. « > f » tout seul)
  *   126      : commande trouvée mais non exécutable (droits, dossier...)
  *   127      : commande introuvable
  *   128 + N  : commande tuée par le signal N (ex. 130 pour Ctrl-C = SIGINT)
  */
-int run_command(command_t *cmd, shell_t *sh);
+int run_pipeline(pipeline_t *pl, shell_t *sh);
 
 #endif

@@ -3,19 +3,19 @@
  *
  * Deux étapes :
  *   1. tokenize : la ligne devient une liste de « tokens » (mots et
- *      opérateurs). Ex. : say hi>f.txt  ->  [say] [hi] [>] [f.txt]
- *   2. build    : les tokens deviennent une command_t (argv + redirections).
+ *      opérateurs). Ex. : show f->wc -l>out  ->  [show] [f] [->] [wc] [-l] [>] [out]
+ *   2. build    : les tokens deviennent une pipeline_t, c'est-à-dire une
+ *      suite de commandes (argv + redirections) reliées par des tubes.
  *
- * Jalon 2 : opérateurs <, >, >>. Les pipes (->), & et les guillemets
- * viendront aux jalons suivants.
+ * Opérateurs reconnus : ->  <  >  >>  &
  */
 #ifndef PARSER_H
 #define PARSER_H
 
 /* Codes de retour de parse_line() */
 #define PARSE_OK          0
-#define PARSE_ERR_MEM    -1 /* malloc a échoué                     */
-#define PARSE_ERR_SYNTAX -2 /* ex. : « > » sans nom de fichier après */
+#define PARSE_ERR_MEM    -1 /* malloc a échoué                       */
+#define PARSE_ERR_SYNTAX -2 /* ex. : « > » sans fichier, « -> » en tête */
 
 /*
  * Une commande simple, par exemple « wc -l < in.txt > out.txt ».
@@ -32,13 +32,24 @@ typedef struct command {
 } command_t;
 
 /*
- * Analyse « line » et remplit « cmd ». Retourne PARSE_OK, PARSE_ERR_MEM
- * ou PARSE_ERR_SYNTAX (le message d'erreur est déjà affiché).
- * En cas de succès, l'appelant doit libérer avec free_command().
+ * Une ligne complète : « a -> b -> c & ».
+ * count == 0 signifie ligne vide.
  */
-int parse_line(const char *line, command_t *cmd);
+typedef struct pipeline {
+    command_t *cmds; /* cmds[0] -> cmds[1] -> ... -> cmds[count-1]   */
+    int count;       /* nombre de commandes                           */
+    int cap;         /* nombre de cases allouées dans cmds            */
+    int background;  /* 1 si la ligne se termine par « & »            */
+} pipeline_t;
 
-/* Libère toute la mémoire de cmd (argv, mots, noms de fichiers). */
-void free_command(command_t *cmd);
+/*
+ * Analyse « line » et remplit « pl ». Retourne PARSE_OK, PARSE_ERR_MEM
+ * ou PARSE_ERR_SYNTAX (le message d'erreur est déjà affiché).
+ * En cas de succès, l'appelant doit libérer avec free_pipeline().
+ */
+int parse_line(const char *line, pipeline_t *pl);
+
+/* Libère toute la mémoire de pl (toutes les commandes). */
+void free_pipeline(pipeline_t *pl);
 
 #endif

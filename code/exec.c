@@ -1,23 +1,19 @@
 /*
- * exec.c — Création de processus et redirections.
- * Appels système : fork, execvp, waitpid, open, dup, dup2, close.
+ * exec.c — Création de processus, redirections et tubes.
+ * Appels système : fork, execvp, waitpid, pipe, open, dup, dup2, close.
  *
- * Le schéma classique d'un shell UNIX :
+ * Exemple : « show f.txt -> wc -l »
  *
- *      shell (père)
- *         | fork()
- *         +-----------------> fils (copie du shell)
- *         |                     | open + dup2  (redirections)
- *         |                     | execvp("ls", argv)
- *         |                     v
- *         |                  le code de « ls » remplace celui du shell
- *         | waitpid()           ...
- *         | (bloqué)            | exit(0)
- *         v <-------------------+  le noyau réveille le père
- *    récupère le code de retour, réaffiche le prompt
+ *            pipe() : le noyau crée un tampon avec 2 extrémités
+ *              fds[1] (écriture) ====> fds[0] (lecture)
+ *
+ *   shell --fork--> fils 1 : dup2(fds[1], 1) ; execvp("cat")   stdout -> tube
+ *         --fork--> fils 2 : dup2(fds[0], 0) ; execvp("wc")    stdin  <- tube
+ *         le shell ferme fds[0] et fds[1], puis waitpid() sur les 2 fils.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,9 +22,10 @@
 #include <unistd.h>
 #include "exec.h"
 #include "builtins.h"
+#include "signals.h"
 
 /* ------------------------------------------------------------------ */
-/* Redirections                                                        */
+/* Redirections vers des fichiers                                      */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -82,7 +79,7 @@ static int apply_redirections(const command_t *cmd)
 }
 
 /* ------------------------------------------------------------------ */
-/* Builtins avec redirection (dans le processus du shell)              */
+/* Builtin seul, au premier plan : dans le processus du shell          */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -125,26 +122,18 @@ static int run_builtin_redirected(const command_t *cmd, shell_t *sh)
 }
 
 /* ------------------------------------------------------------------ */
-/* Commandes externes : fork + execvp + waitpid                        */
+/* Dans le fils                                                        */
 /* ------------------------------------------------------------------ */
 
 /*
- * Code exécuté UNIQUEMENT dans le fils, juste après fork().
- * Cette fonction ne retourne jamais.
- *
- * 1. Les redirections : faites dans le fils, elles ne touchent pas le
- *    shell (chaque processus a sa propre table de descripteurs).
- * 2. execvp() (execve() dans le noyau) : cherche le programme dans PATH,
- *    puis le noyau REMPLACE l'image mémoire du processus (code, données,
- *    pile) par celle du nouveau programme. Le PID ne change pas et les
- *    descripteurs ouverts sont conservés : les redirections restent donc
- *    actives. Si execvp réussit, il ne revient JAMAIS.
+ * execvp() (execve() dans le noyau) : cherche le programme dans PATH, puis
+ * le noyau REMPLACE l'image mémoire du processus (code, données, pile) par
+ * celle du nouveau programme. Le PID ne change pas et les descripteurs
+ * ouverts sont conservés : tubes et redirections restent donc actifs.
+ * Si execvp réussit, il ne revient JAMAIS.
  */
-static void run_child(const command_t *cmd)
+static void exec_or_die(const command_t *cmd)
 {
-    if (apply_redirections(cmd) == -1)
-        _exit(1);
-
     execvp(cmd->argv[0], cmd->argv);
 
     /* Ici, execvp a échoué. On sauvegarde errno tout de suite car
@@ -165,15 +154,103 @@ static void run_child(const command_t *cmd)
     _exit(126);
 }
 
+/* Branche le descripteur fd sur target (0 ou 1), puis ferme fd.
+ * fd == -1 signifie « pas de tube de ce côté » : rien à faire. */
+static void plug(int fd, int target)
+{
+    if (fd == -1)
+        return;
+    if (dup2(fd, target) == -1) {
+        perror("dup2");
+        _exit(1);
+    }
+    close(fd); /* le tube reste accessible via target : fd ne sert plus */
+}
+
 /*
- * Code exécuté dans le PÈRE : attendre la fin du fils « pid ».
+ * Code exécuté UNIQUEMENT dans le fils numéro i de la pipeline.
+ *   in_fd   : extrémité LECTURE du tube précédent (ou -1 pour le 1er)
+ *   out_fd  : extrémité ÉCRITURE du tube suivant  (ou -1 pour le dernier)
+ *   unused  : extrémité LECTURE du tube suivant : c'est la commande
+ *             suivante qui la lit, pas nous => on la ferme.
+ * Ordre important : tubes d'abord, fichiers ensuite. Dans
+ * « say hi > f -> wc », la redirection vers f remplace donc le tube.
+ */
+static void child_process(const command_t *cmd, shell_t *sh, int in_fd,
+                          int out_fd, int unused, int background)
+{
+    reset_child_signals(background);
+    if (unused != -1)
+        close(unused);
+    plug(in_fd, STDIN_FILENO);
+    plug(out_fd, STDOUT_FILENO);
+    if (apply_redirections(cmd) == -1)
+        _exit(1);
+
+    if (is_builtin(cmd->argv[0])) {  /* ex. « say a -> wc » */
+        int status = run_builtin(cmd, sh);
+        fflush(stdout);              /* _exit ne vide pas les tampons */
+        _exit(status);
+    }
+    exec_or_die(cmd);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dans le père (le shell)                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Lance les commandes de pl, reliées par des tubes. Remplit pids[] et
+ * retourne le nombre de fils réellement créés (< pl->count si erreur).
  *
- * Appel système : waitpid(pid, &status, 0).
- *   - bloque le shell tant que le fils n'est pas terminé ;
- *   - quand le fils meurt, le noyau garde une petite trace de lui (PID +
- *     code de retour) : c'est un ZOMBIE. waitpid lit cette trace et la
- *     supprime : le zombie disparaît. Sans waitpid, il resterait zombie.
- *   - EINTR : l'attente a été interrompue par un signal ; on recommence.
+ * Règle d'or : chaque extrémité de tube doit être fermée dans TOUS les
+ * processus qui ne l'utilisent pas. Un lecteur (ex. wc) ne reçoit la fin
+ * de fichier (EOF) que lorsque PLUS AUCUN processus n'a l'extrémité
+ * d'écriture ouverte. Si le shell oubliait de fermer fds[1], wc
+ * attendrait pour toujours.
+ */
+static int launch_stages(const pipeline_t *pl, shell_t *sh, pid_t *pids)
+{
+    int in_fd = -1; /* lecture du tube précédent (-1 : stdin normal) */
+    int launched = 0;
+
+    for (int i = 0; i < pl->count; i++) {
+        int fds[2] = { -1, -1 };
+        /* pipe() : le noyau crée un tube ; fds[0] = lecture, fds[1] = écriture.
+         * Pas de tube après la dernière commande (elle écrit sur stdout). */
+        if (i < pl->count - 1 && pipe(fds) == -1) {
+            perror("pipe");
+            break;
+        }
+        pid_t pid = fork();
+        if (pid == -1) {
+            perror("fork");
+            if (fds[0] != -1) { close(fds[0]); close(fds[1]); }
+            break;
+        }
+        if (pid == 0) /* fils : ne revient jamais */
+            child_process(&pl->cmds[i], sh, in_fd, fds[1], fds[0],
+                          pl->background);
+
+        pids[launched++] = pid;
+        /* Père : le fils i a sa propre copie de in_fd et fds[1] ; le shell
+         * ne lit ni n'écrit dans les tubes, il ferme donc ses copies. */
+        if (in_fd != -1)
+            close(in_fd);
+        if (fds[1] != -1)
+            close(fds[1]);
+        in_fd = fds[0]; /* gardé pour le fils suivant (il le lira) */
+    }
+    if (in_fd != -1)    /* seulement en cas d'erreur au milieu de la boucle */
+        close(in_fd);
+    return launched;
+}
+
+/*
+ * waitpid(pid, &status, 0) : bloque le shell jusqu'à la fin du fils pid.
+ * Quand un fils meurt, le noyau garde une trace (PID + code) : c'est un
+ * ZOMBIE. waitpid lit cette trace et la supprime.
+ * EINTR : l'attente a été interrompue par un signal (Ctrl-C) ; on recommence.
  */
 static int wait_child(pid_t pid)
 {
@@ -184,7 +261,6 @@ static int wait_child(pid_t pid)
             return 1;
         }
     }
-
     if (WIFEXITED(status))              /* le fils a fait exit(code) */
         return WEXITSTATUS(status);
     if (WIFSIGNALED(status))            /* le fils a été tué par un signal */
@@ -192,40 +268,67 @@ static int wait_child(pid_t pid)
     return 1;
 }
 
-/*
- * Appel système : fork().
- *   - le noyau crée un nouveau processus, copie conforme du shell
- *     (mémoire en copy-on-write, mêmes descripteurs de fichiers) ;
- *   - fork « retourne deux fois » : 0 dans le fils, le PID du fils dans
- *     le père, -1 en cas d'échec (trop de processus, plus de mémoire).
- */
-static int execute_external(const command_t *cmd)
+/* Attend tous les fils ; le code de la pipeline est celui du DERNIER. */
+static int wait_all(const pid_t *pids, int n)
 {
-    /* Le tampon de stdout (ex. sortie de « say » pas encore écrite) serait
-     * copié dans le fils : on le vide avant, pour garder l'ordre d'affichage. */
-    fflush(stdout);
-
-    pid_t pid = fork();
-    if (pid == -1) {
-        perror("fork");
-        return 1;
-    }
-    if (pid == 0)
-        run_child(cmd);     /* fils : devient la commande, ne revient pas */
-
-    return wait_child(pid); /* père : attend le fils */
+    int status = 0;
+    for (int i = 0; i < n; i++)
+        status = wait_child(pids[i]);
+    if (status == 128 + SIGINT)  /* Ctrl-C : le terminal a affiché « ^C » */
+        fputc('\n', stderr);     /* sans retour à la ligne */
+    return status;
 }
 
-/* Point d'entrée : alias -> builtin (sans fork) ou commande externe. */
-int run_command(command_t *cmd, shell_t *sh)
+/*
+ * Lance les fils, puis attend (premier plan) ou rend la main (arrière-plan).
+ * SIGCHLD est bloqué pendant ce temps : voir block_sigchld() dans signals.c.
+ */
+static int run_forked(const pipeline_t *pl, shell_t *sh)
 {
-    if (cmd->argc == 0) { /* ex. « > f » : redirection sans commande */
-        fprintf(stderr, "ocsh: commande manquante avant la redirection\n");
-        return 2;
-    }
-    if (apply_alias(cmd) != 0)
+    pid_t *pids = malloc(pl->count * sizeof(pid_t));
+    if (pids == NULL) {
+        perror("malloc");
         return 1;
-    if (is_builtin(cmd->argv[0]))
-        return run_builtin_redirected(cmd, sh);
-    return execute_external(cmd);
+    }
+    /* Vider stdout AVANT fork : sinon un texte encore dans le tampon (ex.
+     * sortie d'un « say ») serait copié dans chaque fils. */
+    fflush(stdout);
+
+    sigset_t old;
+    block_sigchld(&old);
+    int launched = launch_stages(pl, sh, pids);
+    int status;
+    if (pl->background) {
+        /* Arrière-plan : on n'attend pas. Le handler de SIGCHLD fera le
+         * waitpid plus tard, quand la tâche se terminera. */
+        if (launched > 0) {
+            sh->last_bg_pid = pids[launched - 1];
+            fprintf(stderr, "[%d]\n", (int)sh->last_bg_pid);
+        }
+        status = 0;
+    } else {
+        status = wait_all(pids, launched);
+    }
+    restore_sigmask(&old); /* les SIGCHLD en attente sont délivrés ici */
+
+    free(pids);
+    return (launched < pl->count) ? 1 : status;
+}
+
+int run_pipeline(pipeline_t *pl, shell_t *sh)
+{
+    if (pl->count == 0)
+        return sh->last_status;
+
+    for (int i = 0; i < pl->count; i++)
+        if (apply_alias(&pl->cmds[i]) != 0)
+            return 1;
+
+    /* Un builtin SEUL au premier plan tourne dans le shell (go, quit,
+     * export doivent modifier le shell). Dans un pipe ou en arrière-plan,
+     * il tourne dans un fils, comme dans bash. */
+    if (pl->count == 1 && !pl->background && is_builtin(pl->cmds[0].argv[0]))
+        return run_builtin_redirected(&pl->cmds[0], sh);
+
+    return run_forked(pl, sh);
 }
