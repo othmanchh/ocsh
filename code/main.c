@@ -3,9 +3,10 @@
  *
  * REPL = Read-Eval-Print Loop :
  *   Read  : lire une ligne sur l'entrée standard (getline)
- *   Eval  : la découper en mots (parse_line) puis l'exécuter
- *           (execute_command : fork + execvp + waitpid)
- *   Loop  : réafficher le prompt et recommencer, jusqu'à Ctrl-D (EOF).
+ *   Eval  : la découper (parse_line) puis l'exécuter (run_command :
+ *           builtin dans le shell, ou fork + execvp + waitpid)
+ *   Loop  : réafficher le prompt et recommencer, jusqu'à Ctrl-D (EOF)
+ *           ou « quit ».
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 #include "parser.h"
 #include "exec.h"
+#include "shell.h"
 
 #define PROMPT "ocsh> "
 
@@ -40,33 +42,39 @@ static void strip_newline(char *line)
 }
 
 /*
- * Découpe puis exécute une ligne. Retourne le nouveau code de retour ($?).
+ * Découpe puis exécute une ligne, et met à jour sh->last_status ($?).
  * Une ligne vide ne change pas le dernier code de retour.
  */
-static int process_line(const char *line, int last_status)
+static void process_line(const char *line, shell_t *sh)
 {
     command_t cmd;
-    if (parse_line(line, &cmd) != 0)
-        return 1; /* erreur mémoire, déjà signalée par perror */
+    int ret = parse_line(line, &cmd);
+    if (ret == PARSE_ERR_SYNTAX) {
+        sh->last_status = 2; /* convention des shells : erreur de syntaxe */
+        return;
+    }
+    if (ret != PARSE_OK) {
+        sh->last_status = 1; /* plus de mémoire, déjà signalé par perror */
+        return;
+    }
 
-    int status = last_status;
-    if (cmd.argc > 0)
-        status = execute_command(&cmd);
+    int empty = (cmd.argc == 0 && cmd.in_file == NULL && cmd.out_file == NULL);
+    if (!empty)
+        sh->last_status = run_command(&cmd, sh);
 
     free_command(&cmd);
-    return status;
 }
 
 int main(void)
 {
     char *line = NULL;  /* tampon alloué (et agrandi) par getline */
     size_t cap = 0;     /* taille actuelle de ce tampon           */
-    int last_status = 0;
+    shell_t sh = { 0, 1 }; /* last_status = 0, running = 1 */
 
     /* isatty(0) : l'entrée standard (descripteur 0) est-elle un terminal ? */
     int interactive = isatty(STDIN_FILENO);
 
-    for (;;) {
+    while (sh.running) {
         print_prompt(interactive);
 
         /* getline lit une ligne ENTIÈRE, quelle que soit sa longueur
@@ -82,10 +90,11 @@ int main(void)
         }
 
         strip_newline(line);
-        last_status = process_line(line, last_status);
+        process_line(line, &sh);
     }
 
     free(line);
-    /* Comme bash, le shell quitte avec le code de la dernière commande. */
-    return last_status;
+    /* Comme bash, le shell quitte avec le code de la dernière commande
+     * (ou avec le code donné à « quit »). */
+    return sh.last_status;
 }

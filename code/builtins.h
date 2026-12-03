@@ -1,0 +1,28 @@
+/*
+ * builtins.h — Commandes internes (builtins) et alias de ocsh.
+ *
+ * Un builtin est exécuté DANS le processus du shell, sans fork().
+ * C'est obligatoire pour les commandes qui doivent modifier le shell
+ * lui-même : « go » (répertoire courant), « quit » (arrêter le shell),
+ * « export » (environnement transmis aux futurs fils).
+ */
+#ifndef BUILTINS_H
+#define BUILTINS_H
+
+#include "parser.h"
+#include "shell.h"
+
+/* Vrai si name est un builtin de ocsh (go, quit, path, say...). */
+int is_builtin(const char *name);
+
+/* Exécute le builtin cmd->argv[0]. Retourne son code de retour. */
+int run_builtin(const command_t *cmd, shell_t *sh);
+
+/*
+ * Si cmd->argv[0] est un alias (list, show, copy...), le remplace par la
+ * vraie commande (ls, cat, cp...). Les arguments ne changent pas.
+ * Retourne 0, ou -1 si plus de mémoire.
+ */
+int apply_alias(command_t *cmd);
+
+#endif

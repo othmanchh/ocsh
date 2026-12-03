@@ -1,11 +1,13 @@
 /*
- * exec.c — Création de processus : fork(), execvp(), waitpid().
+ * exec.c — Création de processus et redirections.
+ * Appels système : fork, execvp, waitpid, open, dup, dup2, close.
  *
  * Le schéma classique d'un shell UNIX :
  *
  *      shell (père)
  *         | fork()
  *         +-----------------> fils (copie du shell)
+ *         |                     | open + dup2  (redirections)
  *         |                     | execvp("ls", argv)
  *         |                     v
  *         |                  le code de « ls » remplace celui du shell
@@ -15,6 +17,7 @@
  *    récupère le code de retour, réaffiche le prompt
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,21 +25,126 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "exec.h"
+#include "builtins.h"
+
+/* ------------------------------------------------------------------ */
+/* Redirections                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Ouvre « path » et le branche sur le descripteur target_fd (0 ou 1).
+ *
+ * open()  : le noyau ouvre le fichier et renvoie le plus petit descripteur
+ *           libre (par ex. 3). C'est un indice dans la table des fichiers
+ *           ouverts du processus.
+ * dup2(fd, target_fd) : le noyau fait pointer target_fd vers le MÊME fichier
+ *           que fd (en fermant d'abord l'ancien target_fd). Le programme
+ *           qui écrit sur 1 (stdout) écrira donc dans le fichier, sans le
+ *           savoir.
+ * close(fd) : le fichier reste ouvert via target_fd ; l'ancien numéro (3)
+ *           ne sert plus. Le fermer évite une « fuite » de descripteur :
+ *           sinon le programme lancé par execvp hériterait d'un fd 3 inutile.
+ */
+static int redirect_fd(const char *path, int flags, int target_fd)
+{
+    /* 0644 = droits du fichier s'il est créé : rw-r--r-- */
+    int fd = open(path, flags, 0644);
+    if (fd == -1) {
+        perror(path);
+        return -1;
+    }
+    if (dup2(fd, target_fd) == -1) {
+        perror("dup2");
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+/*
+ * Applique les redirections de cmd au processus COURANT.
+ *   <   : O_RDONLY                       (lecture seule)
+ *   >   : O_WRONLY | O_CREAT | O_TRUNC   (crée ou vide le fichier)
+ *   >>  : O_WRONLY | O_CREAT | O_APPEND  (crée, ou écrit à la fin)
+ */
+static int apply_redirections(const command_t *cmd)
+{
+    if (cmd->in_file != NULL &&
+        redirect_fd(cmd->in_file, O_RDONLY, STDIN_FILENO) == -1)
+        return -1;
+    if (cmd->out_file != NULL) {
+        int flags = O_WRONLY | O_CREAT | (cmd->append ? O_APPEND : O_TRUNC);
+        if (redirect_fd(cmd->out_file, flags, STDOUT_FILENO) == -1)
+            return -1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Builtins avec redirection (dans le processus du shell)              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Un builtin tourne dans le shell lui-même (pas de fork). Pour
+ * « say hello > f.txt », on doit donc rediriger le stdout DU SHELL, puis
+ * le remettre comme avant, sinon tout ce que le shell affiche ensuite
+ * irait dans f.txt.
+ *
+ * dup(1)  : crée une copie de stdout (ex. fd 3 -> le terminal) pour le
+ *           garder de côté pendant la redirection.
+ * dup2(saved, 1) : remet le terminal sur le descripteur 1.
+ * close(saved)   : la copie de sauvegarde ne sert plus.
+ */
+static int run_builtin_redirected(const command_t *cmd, shell_t *sh)
+{
+    if (cmd->in_file == NULL && cmd->out_file == NULL)
+        return run_builtin(cmd, sh); /* cas simple : aucune redirection */
+
+    fflush(stdout); /* vider le tampon AVANT de changer la destination */
+    int saved_in = dup(STDIN_FILENO);
+    int saved_out = dup(STDOUT_FILENO);
+    if (saved_in == -1 || saved_out == -1) {
+        perror("dup");
+        if (saved_in != -1) close(saved_in);
+        if (saved_out != -1) close(saved_out);
+        return 1;
+    }
+
+    int status = 1; /* si la redirection échoue, le builtin ne tourne pas */
+    if (apply_redirections(cmd) == 0)
+        status = run_builtin(cmd, sh);
+
+    fflush(stdout); /* écrire ce que le builtin a produit DANS le fichier */
+    if (dup2(saved_in, STDIN_FILENO) == -1 ||
+        dup2(saved_out, STDOUT_FILENO) == -1)
+        perror("dup2");
+    close(saved_in);
+    close(saved_out);
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
+/* Commandes externes : fork + execvp + waitpid                        */
+/* ------------------------------------------------------------------ */
 
 /*
  * Code exécuté UNIQUEMENT dans le fils, juste après fork().
  * Cette fonction ne retourne jamais.
  *
- * Appel système : execvp() (en réalité execve() dans le noyau).
- *   - execvp cherche le programme dans les dossiers de la variable PATH ;
- *   - le noyau charge le fichier exécutable et REMPLACE l'image mémoire du
- *     processus (code, données, pile) par celle du nouveau programme.
- *     Le PID ne change pas, les descripteurs de fichiers ouverts sont gardés.
- *   - si execvp réussit, il ne revient JAMAIS : la suite n'existe plus.
- *   - s'il revient, c'est forcément une erreur (errno dit laquelle).
+ * 1. Les redirections : faites dans le fils, elles ne touchent pas le
+ *    shell (chaque processus a sa propre table de descripteurs).
+ * 2. execvp() (execve() dans le noyau) : cherche le programme dans PATH,
+ *    puis le noyau REMPLACE l'image mémoire du processus (code, données,
+ *    pile) par celle du nouveau programme. Le PID ne change pas et les
+ *    descripteurs ouverts sont conservés : les redirections restent donc
+ *    actives. Si execvp réussit, il ne revient JAMAIS.
  */
 static void run_child(const command_t *cmd)
 {
+    if (apply_redirections(cmd) == -1)
+        _exit(1);
+
     execvp(cmd->argv[0], cmd->argv);
 
     /* Ici, execvp a échoué. On sauvegarde errno tout de suite car
@@ -91,8 +199,12 @@ static int wait_child(pid_t pid)
  *   - fork « retourne deux fois » : 0 dans le fils, le PID du fils dans
  *     le père, -1 en cas d'échec (trop de processus, plus de mémoire).
  */
-int execute_command(const command_t *cmd)
+static int execute_external(const command_t *cmd)
 {
+    /* Le tampon de stdout (ex. sortie de « say » pas encore écrite) serait
+     * copié dans le fils : on le vide avant, pour garder l'ordre d'affichage. */
+    fflush(stdout);
+
     pid_t pid = fork();
     if (pid == -1) {
         perror("fork");
@@ -102,4 +214,18 @@ int execute_command(const command_t *cmd)
         run_child(cmd);     /* fils : devient la commande, ne revient pas */
 
     return wait_child(pid); /* père : attend le fils */
+}
+
+/* Point d'entrée : alias -> builtin (sans fork) ou commande externe. */
+int run_command(command_t *cmd, shell_t *sh)
+{
+    if (cmd->argc == 0) { /* ex. « > f » : redirection sans commande */
+        fprintf(stderr, "ocsh: commande manquante avant la redirection\n");
+        return 2;
+    }
+    if (apply_alias(cmd) != 0)
+        return 1;
+    if (is_builtin(cmd->argv[0]))
+        return run_builtin_redirected(cmd, sh);
+    return execute_external(cmd);
 }

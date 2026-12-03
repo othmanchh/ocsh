@@ -1,19 +1,21 @@
 /*
- * exec.h — Exécution d'une commande externe dans un processus fils.
+ * exec.h — Exécution d'une commande : builtin, alias ou programme externe.
  */
 #ifndef EXEC_H
 #define EXEC_H
 
 #include "parser.h"
+#include "shell.h"
 
 /*
- * Lance cmd dans un nouveau processus (fork + execvp) et attend sa fin
- * (waitpid). Retourne le code de retour de la commande, qui deviendra $? :
+ * Exécute cmd et retourne son code de retour (qui deviendra $?) :
  *   0..255   : code passé à exit() par la commande
- *   127      : commande introuvable
+ *   1        : échec d'une redirection (fichier introuvable, protégé...)
+ *   2        : commande vide (ex. « > f » tout seul)
  *   126      : commande trouvée mais non exécutable (droits, dossier...)
+ *   127      : commande introuvable
  *   128 + N  : commande tuée par le signal N (ex. 130 pour Ctrl-C = SIGINT)
  */
-int execute_command(const command_t *cmd);
+int run_command(command_t *cmd, shell_t *sh);
 
 #endif

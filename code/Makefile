@@ -11,7 +11,7 @@ CC      = cc
 CFLAGS  = -Wall -Wextra -std=c99 -g -D_POSIX_C_SOURCE=200809L
 LDFLAGS =
 
-SRCS = main.c parser.c exec.c
+SRCS = main.c parser.c exec.c builtins.c
 OBJS = $(SRCS:.c=.o)
 BIN  = ocsh
 
@@ -21,9 +21,10 @@ $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
 
 # Dépendances vers les en-têtes : si un .h change, on recompile.
-main.o:   main.c parser.h exec.h
-parser.o: parser.c parser.h
-exec.o:   exec.c exec.h parser.h
+main.o:     main.c parser.h exec.h shell.h
+parser.o:   parser.c parser.h
+exec.o:     exec.c exec.h parser.h shell.h builtins.h
+builtins.o: builtins.c builtins.h parser.h shell.h
 
 debug: CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer
 debug: LDFLAGS += -fsanitize=address,undefined
