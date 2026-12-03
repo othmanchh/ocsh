@@ -1,0 +1,10 @@
+# Configuration locale de l'éditeur / assistant (jamais poussée sur GitHub)
+.claude/
+
+# Fichiers produits par la compilation
+code/*.o
+code/ocsh
+*.dSYM/
+
+# Fichiers système
+.DS_Store
