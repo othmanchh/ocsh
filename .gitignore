@@ -8,3 +8,7 @@ code/ocsh
 
 # Fichiers système
 .DS_Store
+
+# Notes de travail personnelles (préparation de l'oral, script de la vidéo)
+docs/soutenance.md
+docs/script_video.md
