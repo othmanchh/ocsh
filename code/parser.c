@@ -4,11 +4,20 @@
  * Aucun appel système ici : tout se passe en mode utilisateur (user space).
  * On utilise seulement malloc/realloc/free (fonctions de la libc qui gèrent
  * le tas ; elles ne demandent de la mémoire au noyau que de temps en temps).
+ *
+ * Règles de découpage (étape 1) :
+ *   - les blancs séparent les mots ; -> < > >> & sont des opérateurs ;
+ *   - '...'  : tout est littéral (ni $, ni opérateur, ni blanc spécial) ;
+ *   - "..."  : $ est remplacé, mais blancs et opérateurs restent du texte ;
+ *   - \x     : hors guillemets, x est pris littéralement ;
+ *   - $VAR non entre guillemets : la valeur est redécoupée sur les blancs
+ *     (comme bash) : avec L="a  b", « say $L » reçoit 2 arguments.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "parser.h"
+#include "expand.h"
 
 /* Les différentes sortes de tokens. */
 typedef enum {
@@ -30,6 +39,26 @@ typedef struct {
     int count;
     int cap;
 } token_list_t;
+
+/*
+ * État du découpage. Le mot en cours est construit caractère par caractère
+ * dans word (tableau qui grandit), car guillemets et variables font qu'un
+ * mot n'est plus un simple morceau de la ligne.
+ */
+typedef struct {
+    token_list_t toks;  /* tokens déjà terminés                          */
+    char *word;         /* mot en cours de construction                  */
+    size_t len;         /* longueur du mot en cours                      */
+    size_t cap;         /* taille allouée de word                        */
+    int has_word;       /* 1 si un mot est commencé (même vide : "")     */
+    const shell_t *sh;  /* pour $? et $!                                  */
+} lexer_t;
+
+static int syntax_error(const char *msg)
+{
+    fprintf(stderr, "ocsh: erreur de syntaxe : %s\n", msg);
+    return PARSE_ERR_SYNTAX;
+}
 
 /* ------------------------------------------------------------------ */
 /* Étape 1 : tokenize                                                  */
@@ -99,18 +128,18 @@ static int push_token(token_list_t *toks, token_type_t type,
         token_t *tmp = realloc(toks->items, new_cap * sizeof(token_t));
         if (tmp == NULL) {
             perror("realloc");
-            return -1;
+            return PARSE_ERR_MEM;
         }
         toks->items = tmp;
         toks->cap = new_cap;
     }
     char *text = copy_text(start, len);
     if (text == NULL)
-        return -1;
+        return PARSE_ERR_MEM;
     toks->items[toks->count].type = type;
     toks->items[toks->count].text = text;
     toks->count++;
-    return 0;
+    return PARSE_OK;
 }
 
 static void free_tokens(token_list_t *toks)
@@ -120,38 +149,156 @@ static void free_tokens(token_list_t *toks)
     free(toks->items);
 }
 
-/* Découpe la ligne en tokens. Retourne 0, ou -1 si plus de mémoire. */
-static int tokenize(const char *line, token_list_t *toks)
+/* Ajoute un caractère au mot en cours (le tampon double si plein). */
+static int add_char(lexer_t *lx, char c)
+{
+    if (lx->len + 1 >= lx->cap) { /* +1 : garder la place du '\0' */
+        size_t new_cap = (lx->cap == 0) ? 32 : lx->cap * 2;
+        char *tmp = realloc(lx->word, new_cap);
+        if (tmp == NULL) {
+            perror("realloc");
+            return PARSE_ERR_MEM;
+        }
+        lx->word = tmp;
+        lx->cap = new_cap;
+    }
+    lx->word[lx->len++] = c;
+    lx->has_word = 1;
+    return PARSE_OK;
+}
+
+/* Termine le mot en cours (s'il y en a un) et l'ajoute aux tokens. */
+static int end_word(lexer_t *lx)
+{
+    if (!lx->has_word)
+        return PARSE_OK;
+    int ret = push_token(&lx->toks, TOK_WORD,
+                         lx->len ? lx->word : "", lx->len);
+    lx->len = 0;
+    lx->has_word = 0;
+    return ret;
+}
+
+/*
+ * Ajoute la valeur d'une variable au mot en cours.
+ *   quoted = 1 (entre "...") : la valeur est copiée telle quelle ;
+ *   quoted = 0 : chaque blanc de la valeur termine le mot (découpage).
+ * Une variable vide non entre guillemets ne crée donc aucun mot.
+ */
+static int add_value(lexer_t *lx, const char *value, int quoted)
+{
+    for (const char *v = value; *v != '\0'; v++) {
+        int ret = (!quoted && is_blank(*v)) ? end_word(lx) : add_char(lx, *v);
+        if (ret != PARSE_OK)
+            return ret;
+    }
+    return PARSE_OK;
+}
+
+/* « $... » : calcule la valeur (expand.c) puis l'ajoute au mot. */
+static int read_dollar(lexer_t *lx, const char **pp, int quoted)
+{
+    char *value;
+    int used = expand_dollar(*pp, lx->sh, &value);
+    if (used < 0)
+        return used; /* EXPAND_ERR_xxx == PARSE_ERR_xxx */
+    if (used == 0) { /* « $ » seul : caractère normal */
+        (*pp)++;
+        return add_char(lx, '$');
+    }
+    int ret = add_value(lx, value, quoted);
+    free(value);
+    *pp += used;
+    return ret;
+}
+
+/* '...' : copie littérale jusqu'au guillemet fermant. */
+static int read_single_quoted(lexer_t *lx, const char **pp)
+{
+    const char *p = *pp + 1; /* après le ' ouvrant */
+    lx->has_word = 1;        /* '' est un mot vide, mais un mot */
+    while (*p != '\0' && *p != '\'') {
+        if (add_char(lx, *p) != PARSE_OK)
+            return PARSE_ERR_MEM;
+        p++;
+    }
+    if (*p != '\'')
+        return syntax_error("guillemet simple non fermé");
+    *pp = p + 1;
+    return PARSE_OK;
+}
+
+/* "..." : $ est remplacé ; \ protège seulement $ " \ et ` */
+static int read_double_quoted(lexer_t *lx, const char **pp)
+{
+    const char *p = *pp + 1; /* après le " ouvrant */
+    lx->has_word = 1;
+    while (*p != '\0' && *p != '"') {
+        int ret;
+        if (*p == '\\' && p[1] != '\0' && strchr("$\"\\`", p[1]) != NULL) {
+            ret = add_char(lx, p[1]);
+            p += 2;
+        } else if (*p == '$') {
+            ret = read_dollar(lx, &p, 1);
+        } else {
+            ret = add_char(lx, *p);
+            p++;
+        }
+        if (ret != PARSE_OK)
+            return ret;
+    }
+    if (*p != '"')
+        return syntax_error("guillemet double non fermé");
+    *pp = p + 1;
+    return PARSE_OK;
+}
+
+/* Lit un morceau de mot qui commence en *pp et avance *pp. */
+static int read_word_part(lexer_t *lx, const char **pp)
+{
+    const char *p = *pp;
+    if (*p == '\'')
+        return read_single_quoted(lx, pp);
+    if (*p == '"')
+        return read_double_quoted(lx, pp);
+    if (*p == '$')
+        return read_dollar(lx, pp, 0);
+    if (*p == '\\' && p[1] != '\0') { /* \x : x littéral */
+        *pp = p + 2;
+        return add_char(lx, p[1]);
+    }
+    *pp = p + 1;
+    return add_char(lx, *p);
+}
+
+/* Découpe la ligne en tokens (dans lx->toks). */
+static int tokenize(const char *line, lexer_t *lx)
 {
     const char *p = line;
-    while (*p != '\0') {
-        if (is_blank(*p)) {                 /* blanc : on le saute */
+    int ret = PARSE_OK;
+    while (*p != '\0' && ret == PARSE_OK) {
+        if (is_blank(*p)) {               /* blanc : fin du mot en cours */
+            ret = end_word(lx);
             p++;
-            continue;
-        }
-        const char *start = p;
-        token_type_t type = TOK_WORD;
-        if (starts_operator(p)) {           /* opérateur : -> < > >> & */
+        } else if (starts_operator(p)) {  /* opérateur : -> < > >> & */
+            token_type_t type;
+            const char *start = p;
+            ret = end_word(lx);
             p += read_operator(p, &type);
-        } else {                            /* mot : jusqu'au blanc/opérateur */
-            while (*p != '\0' && !is_blank(*p) && !starts_operator(p))
-                p++;
+            if (ret == PARSE_OK)
+                ret = push_token(&lx->toks, type, start, (size_t)(p - start));
+        } else {                          /* morceau de mot */
+            ret = read_word_part(lx, &p);
         }
-        if (push_token(toks, type, start, (size_t)(p - start)) != 0)
-            return -1;
     }
-    return 0;
+    if (ret == PARSE_OK)
+        ret = end_word(lx);               /* dernier mot de la ligne */
+    return ret;
 }
 
 /* ------------------------------------------------------------------ */
 /* Étape 2 : construire la pipeline à partir des tokens                */
 /* ------------------------------------------------------------------ */
-
-static int syntax_error(const char *msg)
-{
-    fprintf(stderr, "ocsh: erreur de syntaxe : %s\n", msg);
-    return PARSE_ERR_SYNTAX;
-}
 
 /* Ajoute une copie de word à la fin de cmd->argv (terminé par NULL). */
 static int add_word(command_t *cmd, const char *word)
@@ -265,16 +412,19 @@ static int build_pipeline(const token_list_t *toks, pipeline_t *pl)
     return PARSE_OK;
 }
 
-int parse_line(const char *line, pipeline_t *pl)
+int parse_line(const char *line, pipeline_t *pl, const shell_t *sh)
 {
     memset(pl, 0, sizeof(*pl)); /* pointeurs à NULL, compteurs à 0 */
-    token_list_t toks = { NULL, 0, 0 };
+    lexer_t lx;
+    memset(&lx, 0, sizeof(lx));
+    lx.sh = sh;
 
-    int ret = PARSE_ERR_MEM;
-    if (tokenize(line, &toks) == 0)
-        ret = build_pipeline(&toks, pl);
+    int ret = tokenize(line, &lx);
+    if (ret == PARSE_OK)
+        ret = build_pipeline(&lx.toks, pl);
 
-    free_tokens(&toks);   /* les tokens ne servent plus : tout est copié */
+    free_tokens(&lx.toks); /* les tokens ne servent plus : tout est copié */
+    free(lx.word);
     if (ret != PARSE_OK)
         free_pipeline(pl);
     return ret;

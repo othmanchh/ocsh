@@ -8,9 +8,12 @@
  *      suite de commandes (argv + redirections) reliées par des tubes.
  *
  * Opérateurs reconnus : ->  <  >  >>  &
+ * Guillemets '...' et "...", antislash \, variables $VAR ${VAR} $? $! $$.
  */
 #ifndef PARSER_H
 #define PARSER_H
+
+#include "shell.h"
 
 /* Codes de retour de parse_line() */
 #define PARSE_OK          0
@@ -43,11 +46,12 @@ typedef struct pipeline {
 } pipeline_t;
 
 /*
- * Analyse « line » et remplit « pl ». Retourne PARSE_OK, PARSE_ERR_MEM
+ * Analyse « line » et remplit « pl ». Les variables sont remplacées
+ * pendant l'analyse (sh fournit $? et $!). Retourne PARSE_OK, PARSE_ERR_MEM
  * ou PARSE_ERR_SYNTAX (le message d'erreur est déjà affiché).
  * En cas de succès, l'appelant doit libérer avec free_pipeline().
  */
-int parse_line(const char *line, pipeline_t *pl);
+int parse_line(const char *line, pipeline_t *pl, const shell_t *sh);
 
 /* Libère toute la mémoire de pl (toutes les commandes). */
 void free_pipeline(pipeline_t *pl);

@@ -4,7 +4,6 @@
  * Appels système utilisés : chdir() (go), getcwd() (go, path),
  * et setenv() (fonction libc qui modifie l'environnement du processus).
  */
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -12,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "builtins.h"
+#include "expand.h"
 
 /* Tableau des variables d'environnement du processus (défini par la libc). */
 extern char **environ;
@@ -146,27 +146,39 @@ static int bi_osinfo(const command_t *cmd, shell_t *sh)
 }
 
 /* ------------------------------------------------------------------ */
-/* export                                                              */
+/* export et affectation NOM=valeur                                    */
 /* ------------------------------------------------------------------ */
 
-/* Un nom de variable valide : lettres, chiffres, '_', pas de chiffre au
- * début. len = nombre de caractères à vérifier. */
-static int is_valid_name(const char *s, size_t len)
+int is_assignment(const char *word)
 {
-    if (len == 0 || isdigit((unsigned char)s[0]))
-        return 0;
-    for (size_t i = 0; i < len; i++)
-        if (!isalnum((unsigned char)s[i]) && s[i] != '_')
-            return 0;
-    return 1;
+    const char *eq = strchr(word, '=');
+    return eq != NULL && is_valid_name(word, (size_t)(eq - word));
 }
 
 /*
- * export VAR=valeur : ajoute/modifie VAR dans l'environnement du shell.
- * L'environnement est copié dans chaque fils par fork() et conservé par
- * execvp() : la variable sera donc visible par toutes les commandes lancées
- * ensuite. Sans argument : affiche tout l'environnement.
+ * « NOM=valeur » : ajoute/modifie NOM dans l'environnement du shell avec
+ * setenv(). L'environnement est copié dans chaque fils par fork() et
+ * conservé par execvp() : la variable sera donc visible par toutes les
+ * commandes lancées ensuite. Retourne 0, ou 1 si erreur.
  */
+int set_variable(const char *word)
+{
+    if (!is_assignment(word)) {
+        fprintf(stderr, "ocsh: « %s » : syntaxe attendue NOM=valeur\n", word);
+        return 1;
+    }
+    const char *eq = strchr(word, '=');
+    char *name = strndup(word, (size_t)(eq - word)); /* partie avant '=' */
+    if (name == NULL || setenv(name, eq + 1, 1) == -1) {
+        perror("setenv");
+        free(name);
+        return 1;
+    }
+    free(name);
+    return 0;
+}
+
+/* export NOM=valeur ... ; sans argument : affiche tout l'environnement. */
 static int bi_export(const command_t *cmd, shell_t *sh)
 {
     (void)sh;
@@ -176,22 +188,9 @@ static int bi_export(const command_t *cmd, shell_t *sh)
         return 0;
     }
     int status = 0;
-    for (int i = 1; i < cmd->argc; i++) {
-        const char *arg = cmd->argv[i];
-        const char *eq = strchr(arg, '=');
-        if (eq == NULL || !is_valid_name(arg, (size_t)(eq - arg))) {
-            fprintf(stderr, "export: « %s » : syntaxe attendue VAR=valeur\n",
-                    arg);
+    for (int i = 1; i < cmd->argc; i++)
+        if (set_variable(cmd->argv[i]) != 0)
             status = 1;
-            continue;
-        }
-        char *name = strndup(arg, (size_t)(eq - arg)); /* partie avant '=' */
-        if (name == NULL || setenv(name, eq + 1, 1) == -1) {
-            perror("export");
-            status = 1;
-        }
-        free(name);
-    }
     return status;
 }
 
@@ -242,6 +241,9 @@ static int bi_info(const command_t *cmd, shell_t *sh)
     printf("Redirections : cmd > fichier, cmd >> fichier, cmd < fichier\n");
     printf("Pipe         : cmd1 -> cmd2 -> cmd3\n");
     printf("Arrière-plan : cmd &\n");
+    printf("Variables    : NOM=valeur, $NOM, ${NOM}, $? (dernier code),\n"
+           "               $! (PID du dernier &), $$ (PID du shell)\n");
+    printf("Guillemets   : '...' littéral, \"...\" avec expansion de $\n");
     return 0;
 }
 

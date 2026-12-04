@@ -18,6 +18,12 @@ int is_builtin(const char *name);
 /* Exécute le builtin cmd->argv[0]. Retourne son code de retour. */
 int run_builtin(const command_t *cmd, shell_t *sh);
 
+/* Vrai si word a la forme NOM=valeur (NOM valide). */
+int is_assignment(const char *word);
+
+/* Exécute l'affectation NOM=valeur (setenv). Retourne 0 ou 1 (erreur). */
+int set_variable(const char *word);
+
 /*
  * Si cmd->argv[0] est un alias (list, show, copy...), le remplace par la
  * vraie commande (ls, cat, cp...). Les arguments ne changent pas.

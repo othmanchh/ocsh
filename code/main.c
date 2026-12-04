@@ -49,7 +49,7 @@ static void strip_newline(char *line)
 static void process_line(const char *line, shell_t *sh)
 {
     pipeline_t pl;
-    int ret = parse_line(line, &pl);
+    int ret = parse_line(line, &pl, sh);
     if (ret == PARSE_ERR_SYNTAX) {
         sh->last_status = 2; /* convention des shells : erreur de syntaxe */
         return;

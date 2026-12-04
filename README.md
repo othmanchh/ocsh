@@ -15,7 +15,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 | 1 | REPL : lecture → découpage → fork → execvp → wait | fait |
 | 2 | Builtins, alias, redirections `>` `>>` `<` | fait |
 | 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | fait |
-| 4 | Variables et expansion | à faire |
+| 4 | Variables et expansion | fait |
 | 5 | `$(...)`, `.ocshrc`, historique, complétion | à faire |
 | 6 | Mode script (if/for/while), jobs | à faire |
 
@@ -107,6 +107,35 @@ ocsh> show f.txt -> wc -l > out.txt
   Au prompt, il réaffiche simplement le prompt. Les tâches en `&` ignorent
   Ctrl-C. Ctrl-\ (SIGQUIT) est ignoré par le shell.
 
+### Variables
+
+| syntaxe | valeur |
+|---------|--------|
+| `NOM=valeur` | affectation (seule sur la ligne) |
+| `export NOM=valeur` | idem ; `export` seul affiche l'environnement |
+| `$NOM`, `${NOM}` | valeur de la variable (`${X}texte` pour coller du texte) |
+| `$?` | code de retour de la dernière commande |
+| `$!` | PID de la dernière commande lancée avec `&` |
+| `$$` | PID du shell |
+
+- Toutes les variables sont des variables d'environnement : elles sont
+  transmises aux commandes lancées.
+- Une variable non définie vaut la chaîne vide.
+- Un `$` qui n'est suivi ni d'un nom, ni de `{`, `?`, `!`, `$` reste un `$`.
+
+### Guillemets et antislash
+
+| syntaxe | effet |
+|---------|-------|
+| `'texte'` | tout est littéral : `'$X -> y'` reste `$X -> y` |
+| `"texte"` | `$` est remplacé ; espaces et opérateurs restent du texte |
+| `\x` | hors guillemets : `x` littéral (`a\ b`, `\$X`, `\>`) |
+
+Dans `"..."`, l'antislash ne protège que `$`, `"`, `\` et `` ` ``.
+Sans guillemets, la valeur d'une variable est redécoupée sur les blancs
+(comme bash) : avec `L="a  b"`, `$L` donne deux arguments et `"$L"` un seul.
+`""` et `''` donnent un argument vide.
+
 ## Codes de retour
 
 | Code | Signification |
@@ -124,6 +153,10 @@ ocsh> show f.txt -> wc -l > out.txt
   dernière compte : `a` n'est pas créé (bash, lui, crée `a` vide).
 - Une redirection sans commande (`> f`) est refusée (code 2) ; bash, lui,
   crée ou vide le fichier.
+- Pas de variables locales au shell : `X=1` modifie l'environnement
+  (donc aussi celui des commandes lancées ensuite).
+- `NOM=valeur commande` (variable pour une seule commande) n'est pas géré.
+- Pas de `~`, ni de jokers (`*`, `?`), ni de `$1`... (paramètres de script).
 - Pas encore de message quand une tâche en `&` se termine (prévu avec
   `jobs`).
 - Les messages d'erreur du système (`strerror`) sont en anglais.

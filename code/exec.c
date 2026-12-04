@@ -320,6 +320,13 @@ int run_pipeline(pipeline_t *pl, shell_t *sh)
     if (pl->count == 0)
         return sh->last_status;
 
+    /* « NOM=valeur » seul sur la ligne : affectation dans le shell. */
+    const command_t *first = &pl->cmds[0];
+    if (pl->count == 1 && !pl->background && first->argc == 1 &&
+        first->in_file == NULL && first->out_file == NULL &&
+        is_assignment(first->argv[0]))
+        return set_variable(first->argv[0]);
+
     for (int i = 0; i < pl->count; i++)
         if (apply_alias(&pl->cmds[i]) != 0)
             return 1;
