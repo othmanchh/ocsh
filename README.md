@@ -2,9 +2,14 @@
 
 Projet 3 du cours Systèmes d'Exploitation (UIR/ESIN).
 
-`ocsh` est un petit shell écrit en C99/POSIX qui utilise directement les
-appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
-`chdir`, `kill`, `sigaction` dans les jalons suivants).
+`ocsh` est un petit shell écrit en C99/POSIX. Il appelle directement les
+appels système du noyau : `fork`, `execvp`, `waitpid`, `pipe`, `dup2`,
+`open`, `close`, `chdir`, `kill`, `sigaction`, `setpgid`, `tcsetpgrp`.
+Aucune fonction comme `system()` ou `popen()` n'est utilisée.
+
+Ses commandes ont des noms propres (`go` pour `cd`, `say` pour `echo`,
+`->` pour le pipe...), et il sait exécuter des scripts avec `if`, `for`
+et `while`.
 
 ## État d'avancement
 
@@ -19,7 +24,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 
 ## Prérequis
 
-- Un système POSIX (Linux visé ; testé aussi sous macOS)
+- Un système POSIX : Linux ou macOS
 - `cc` (gcc ou clang) et `make`
 - Optionnel : GNU readline, pour l'édition de ligne, les flèches et la
   complétion avec Tab (`sudo apt install libreadline-dev` sous Linux,
@@ -44,10 +49,33 @@ make clean
 
 ```
 code/      sources C + Makefile
-tests/     scripts de test mN.sh (un par jalon) + tty_test.py (clavier)
+tests/     m1.sh ... m6.sh (un par jalon), tty_test.py (touches clavier
+           dans un vrai terminal), valgrind.sh (mémoire, Linux)
 examples/  exemple de script (demo.ocsh)
-docs/      documentation
+docs/      source du rapport (report.html)
+report.pdf rapport du projet
 ```
+
+### Les modules (`code/`)
+
+| fichier | rôle | appels système principaux |
+|---------|------|---------------------------|
+| `main.c` | point d'entrée, boucle REPL, mode script | `isatty` |
+| `input.c` | lecture d'une ligne (readline ou `getline`), complétion | `read` |
+| `script.c` | découpage sur `;` et `&`, blocs, fichiers, `.ocshrc` | `open` (`O_CLOEXEC`), `stat` |
+| `control.c` | `if` / `while` / `for` : arbre puis exécution | — |
+| `parser.c` | découpage en mots et opérateurs, guillemets | — |
+| `expand.c` | `$VAR`, `${VAR}`, `$?`, `$!`, `$$`, `$(...)` | `getpid` |
+| `exec.c` | redirections, pipes, `fork`/`exec`, substitution | `fork`, `execvp`, `pipe`, `dup2`, `open`, `close`, `waitpid`, `read` |
+| `jobs.c` | tâches, `jobs`/`fg`/`bg`, premier plan | `setpgid`, `tcsetpgrp`, `kill`, `waitpid` |
+| `signals.c` | handlers SIGINT et SIGCHLD | `sigaction`, `sigprocmask`, `waitpid` |
+| `builtins.c` | commandes internes et alias | `chdir`, `getcwd` |
+| `history.c` | historique, `!!`, `!n` | — |
+
+Chemin d'une ligne : `input_read` → `script_feed` (découpe, blocs) →
+`control_run` → `run_line` → `parse_line` (+ `expand_dollar`) →
+`run_pipeline` → builtin dans le shell, ou `fork` + `execvp` puis
+`job_wait_fg` (`waitpid`).
 
 ## Commandes
 
@@ -253,6 +281,50 @@ else
 fi
 ```
 
+## Démonstration
+
+```
+ocsh> list
+notes.txt  rapport.pdf
+ocsh> go ..
+ocsh> path
+/home/etudiant
+ocsh> say hello > f.txt
+ocsh> show f.txt
+hello
+ocsh> show f.txt -> wc -l
+1
+ocsh> sleep 10 &
+[1] 4242
+ocsh> ps
+  PID TTY          TIME CMD
+ 4200 pts/0    00:00:00 ocsh
+ 4242 pts/0    00:00:00 sleep
+ 4250 pts/0    00:00:00 ps
+ocsh> osinfo
+Systèmes d'Exploitation -- UIR/ESIN
+```
+
+## Tests et vérifications
+
+```sh
+cd code
+make test                    # tous les tests (≈ 320), avec ou sans readline
+make debug && make test      # mêmes tests sous AddressSanitizer / UBSan
+bash ../tests/valgrind.sh    # Linux : fuites mémoire avec valgrind
+```
+
+- `tests/mN.sh` envoient des commandes à ocsh et comparent la sortie et
+  le code de retour attendus (cas limites inclus : ligne de 10 000
+  caractères, codes 126/127, `a->b`, fichiers protégés, guillemets...).
+- `tests/tty_test.py` lance ocsh dans un **pseudo-terminal** et « tape »
+  Tab, les flèches, Ctrl-C, Ctrl-Z et Ctrl-D.
+- Zombies : plusieurs tests vérifient avec `ps` qu'aucun fils de ocsh
+  n'est en état `Z`, y compris quand plusieurs tâches `&` se terminent en
+  même temps.
+- Descripteurs : un test vérifie (avec `lsof` ou `/proc`) qu'après des
+  pipes ocsh n'a plus que les descripteurs 0, 1 et 2 ouverts.
+
 ## Codes de retour
 
 | Code | Signification |
@@ -262,7 +334,7 @@ fi
 | 2 | erreur de syntaxe (ex. `say >`, `fi` sans `if`) ou commande vide (`> f`) |
 | 126 | commande trouvée mais non exécutable |
 | 127 | commande introuvable |
-| 128+N | commande tuée par le signal N |
+| 128+N | commande tuée (ou stoppée) par le signal N : 130 = Ctrl-C, 148 = Ctrl-Z |
 
 ## Limites connues
 
@@ -271,9 +343,9 @@ fi
 - Une redirection sans commande (`> f`) est refusée (code 2) ; bash, lui,
   crée ou vide le fichier.
 - Pas de `elif`, `break`, `continue`, `&&`, `||`, `case`, ni de fonctions.
-- Pas de paramètres de script (`$1`, `$#`) : passer les valeurs par des
-  variables d'environnement (`N=3 ./ocsh script` n'est pas géré non plus,
-  utiliser `export N=3` avant).
+- Pas de paramètres de script (`$1`, `$#`) : passer les valeurs par
+  l'environnement, par exemple depuis bash : `N=3 ./ocsh script.ocsh`,
+  puis `$N` dans le script.
 - Les mots-clés doivent être des mots entiers en début d'instruction
   (`fi` ou `done` seuls) : `done > f` n'est pas géré.
 - Pas de variables locales au shell : `X=1` modifie l'environnement

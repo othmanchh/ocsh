@@ -150,9 +150,17 @@ sleep 1.2
 # Descripteurs : après plusieurs pipes, le shell n'a que 0, 1, 2 d'ouverts.
 send "say a -> cat -> cat > /dev/null"; send "show $TMP/w/f.txt -> wc -l > /dev/null"
 sleep 0.5
-FDS="$(lsof -p "$PID" -a -d 0-50 2>/dev/null | awk 'NR > 1 {print $4}' | tr -d 'rwu' | tr '\n' ' ')"
-[ "$FDS" = "0 1 2 " ] && ok "aucun descripteur de tube oublié (fds : $FDS)" \
-                      || ko "descripteurs ouverts : [$FDS]"
+if command -v lsof > /dev/null; then
+    FDS="$(lsof -p "$PID" -a -d 0-50 2>/dev/null | awk 'NR > 1 {print $4}' | tr -d 'rwu' | tr '\n' ' ')"
+    [ "$FDS" = "0 1 2 " ] && ok "aucun descripteur de tube oublié (fds : $FDS)" \
+                          || ko "descripteurs ouverts : [$FDS]"
+elif [ -d "/proc/$PID/fd" ]; then          # Linux sans lsof : /proc
+    FDS="$(ls "/proc/$PID/fd" | sort -n | tr '\n' ' ')"
+    [ "$FDS" = "0 1 2 " ] && ok "aucun descripteur de tube oublié (fds : $FDS)" \
+                          || ko "descripteurs ouverts : [$FDS]"
+else
+    echo "SKIP descripteurs (ni lsof ni /proc)"
+fi
 stop_ocsh
 grep -q vivant "$TMP/out" && [ "$CODE" -eq 0 ] && ok "SIGCHLD n'interrompt pas la lecture" \
                                                || ko "shell perturbé (code $CODE)"
