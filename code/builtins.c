@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "builtins.h"
 #include "expand.h"
+#include "jobs.h"
 
 /* Tableau des variables d'environnement du processus (défini par la libc). */
 extern char **environ;
@@ -231,6 +232,9 @@ static const struct {
     { "info",   bi_info,   "info             afficher cette aide (help)" },
     { "past",   bi_past,   "past [n]         historique numéroté (history)" },
     { "osinfo", bi_osinfo, "osinfo           afficher le nom du cours" },
+    { "jobs",   builtin_jobs, "jobs             lister les tâches" },
+    { "fg",     builtin_fg, "fg [n]           tâche n au premier plan" },
+    { "bg",     builtin_bg, "bg [n]           relancer la tâche n en fond" },
     { "export", bi_export, "export VAR=val   définir une variable" },
 };
 #define NB_BUILTINS (sizeof(BUILTINS) / sizeof(BUILTINS[0]))
@@ -268,6 +272,7 @@ static int bi_info(const command_t *cmd, shell_t *sh)
     printf("Conditions   : if cmd; then ...; else ...; fi\n");
     printf("Boucles      : while cmd; do ...; done   for x in mots; do ...; done\n");
     printf("Script       : ocsh fichier.ocsh\n");
+    printf("Tâches       : Ctrl-Z stoppe la commande, puis jobs / fg / bg\n");
     return 0;
 }
 

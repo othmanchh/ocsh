@@ -6,8 +6,6 @@ Projet 3 du cours Systèmes d'Exploitation (UIR/ESIN).
 appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 `chdir`, `kill`, `sigaction` dans les jalons suivants).
 
-> Document en cours de rédaction : il sera complété à chaque jalon.
-
 ## État d'avancement
 
 | Jalon | Contenu | État |
@@ -17,7 +15,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 | 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | fait |
 | 4 | Variables et expansion | fait |
 | 5 | `$(...)`, `.ocshrc`, historique, complétion | fait |
-| 6 | Mode script (if/for/while), jobs | script : fait ; jobs : à faire |
+| 6 | Mode script (if/for/while), jobs/fg/bg | fait |
 
 ## Prérequis
 
@@ -64,6 +62,10 @@ docs/      documentation
 | `info` | `help` | liste les commandes de ocsh |
 | `osinfo` | — | affiche `Systèmes d'Exploitation -- UIR/ESIN` |
 | `export VAR=val` | `export` | sans argument : affiche l'environnement |
+| `past [n]` | `history` | historique numéroté |
+| `jobs` | `jobs` | liste les tâches (en cours, stoppées) |
+| `fg [n]` | `fg` | met la tâche `n` (ou `%n`) au premier plan |
+| `bg [n]` | `bg` | relance en arrière-plan une tâche stoppée |
 
 ### Alias (traduits, puis `fork` + `execvp`)
 
@@ -107,8 +109,9 @@ ocsh> show f.txt -> wc -l > out.txt
 
 ### Arrière-plan et signaux
 
-- `cmd &` lance la commande sans l'attendre et affiche son PID (`[1234]`,
-  sur stderr). `&` doit être le dernier élément de la ligne.
+- `cmd &` lance la commande sans l'attendre et affiche son numéro de
+  tâche et son PID (`[1] 1234`, sur stderr). `&` sépare aussi deux
+  commandes : `sleep 5 & say tout de suite`.
 - Les tâches terminées sont récupérées par le handler de `SIGCHLD`
   (`waitpid(-1, …, WNOHANG)` en boucle) : aucun zombie.
 - Ctrl-C tue la commande au premier plan (code 130) mais pas le shell.
@@ -279,6 +282,8 @@ fi
 - Pas de `~`, ni de jokers (`*`, `?`).
 - Le code de retour d'une substitution `$(...)` n'est pas reporté dans `$?`.
 - Pas de complétion des commandes du `PATH` (seulement celles de ocsh).
-- Pas encore de message quand une tâche en `&` se termine (prévu avec
-  `jobs`).
+- Une tâche est stoppée ou relancée en entier ; `fg`/`bg` n'acceptent
+  qu'un numéro (`n` ou `%n`), pas `%+` ni `%cmd`.
+- En quittant, les tâches encore en cours ne sont pas arrêtées ; les
+  tâches stoppées reçoivent SIGHUP puis SIGCONT du noyau (groupe orphelin).
 - Les messages d'erreur du système (`strerror`) sont en anglais.

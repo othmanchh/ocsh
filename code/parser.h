@@ -43,6 +43,7 @@ typedef struct pipeline {
     int count;       /* nombre de commandes                           */
     int cap;         /* nombre de cases allouées dans cmds            */
     int background;  /* 1 si la ligne se termine par « & »            */
+    char *text;      /* copie de la ligne (affichée par « jobs »)     */
 } pipeline_t;
 
 /*

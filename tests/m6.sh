@@ -1,6 +1,7 @@
 #!/bin/bash
-# Tests du Jalon 6 (1/2) : mode script, « ; », « & » séparateur,
-# if/then/else/fi, while/do/done, for/in/do/done.
+# Tests du Jalon 6 : mode script, « ; », « & » séparateur,
+# if/then/else/fi, while/do/done, for/in/do/done ; jobs, fg, bg.
+# (Ctrl-Z au clavier : tests/tty_test.py)
 # Usage : bash tests/m6.sh [chemin/vers/ocsh]
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -121,6 +122,42 @@ if [ -f "$DIR/../examples/demo.ocsh" ]; then
     out="$(cd "$TMP/w" && HOME="$TMP/home" "$OCSH" "$DIR/../examples/demo.ocsh" 2>&1)"; code=$?
     [ $code -eq 0 ] && ok "examples/demo.ocsh s'exécute sans erreur" || ko 'demo.ocsh' "$out"
 fi
+
+# ---------- jobs, fg, bg (sans terminal : pas de groupes de processus) ----------
+# Les messages des tâches vont sur stderr ; check_err regarde $TMP/err.
+check_err() {
+    if grep -q -- "$2" "$TMP/err"; then ok "$1"
+    else ko "$1" "stderr = [$(cat "$TMP/err")]"; fi
+}
+check 'jobs liste une tâche en cours'   'sleep 0.5 > /dev/null &'"$NL"'jobs' "" 0
+check_err '  -> [1]  En cours  ...'     '^\[1\]  En cours  sleep 0.5 > /dev/null$'
+check 'numéros [1] puis [2]'            'sleep 0.5 > /dev/null &'"$NL"'sleep 0.5 > /dev/null &' "" 0
+check_err '  -> [2] PID'                '^\[2\] [0-9]*$'
+check 'fg attend et rend le code'       'sh -c "sleep 0.3; exit 3" &'"$NL"'fg'"$NL"'say $?' 'sh -c "sleep 0.3; exit 3"'"${NL}3" 0
+check 'fg %1 choisit la tâche'          'sleep 0.3 &'"$NL"'sleep 5 &'"$NL"'fg %1'"$NL"'jobs'"$NL"'kill $!' "sleep 0.3" 0
+check_err '  -> il reste [2]'           '^\[2\]  En cours  sleep 5$'
+check 'tâche finie retirée de jobs'     'true &'"$NL"'sleep 0.3'"$NL"'jobs'"$NL"'say vide' "vide" 0
+check_err '  -> rien de listé'          '^\[1\] [0-9]*$'
+check 'fg sans tâche -> 1'              'fg'                             "" 1
+check_err '  -> message'                'aucune tâche'
+check 'bg sans tâche -> 1'              'bg'                             "" 1
+check 'fg %9 -> 1'                      'sleep 0.2 &'"$NL"'fg %9'          "" 1
+check_err '  -> tâche introuvable'      'tâche introuvable'
+check 'kill -STOP : tâche Stoppé'       'sleep 5 > /dev/null &'"$NL"'kill -STOP $!'"$NL"'sleep 0.3'"$NL"'jobs'"$NL"'kill -KILL $!' "" 0
+check_err '  -> [1]  Stoppé'            '^\[1\]  Stoppé    sleep 5 > /dev/null$'
+check 'bg relance une tâche stoppée'    'sleep 5 > /dev/null &'"$NL"'kill -STOP $!'"$NL"'sleep 0.3'"$NL"'bg'"$NL"'jobs'"$NL"'kill $!' "" 0
+check_err '  -> bg affiche [1] cmd &'       '^\[1\]  sleep 5 > /dev/null &$'
+check_err '  -> puis En cours'          '^\[1\]  En cours  sleep 5 > /dev/null$'
+check 'fg relance une tâche stoppée'    'sh -c "sleep 0.3; exit 4" &'"$NL"'kill -STOP $!'"$NL"'sleep 0.2'"$NL"'fg'"$NL"'say $?' 'sh -c "sleep 0.3; exit 4"'"${NL}4" 0
+out="$(cd "$TMP/w" && printf 'say a -> sleep 0.2 &\nsay $!\n' | "$OCSH" 2>"$TMP/err")"
+[ "[1] $out" = "$(cat "$TMP/err")" ] && ok '$! = PID de la dernière commande d un pipe en &' \
+                                     || ko '$! pipe' "sortie [$out] stderr [$(cat "$TMP/err")]"
+
+# Aucun zombie après beaucoup de tâches, fg et bg mélangés.
+cat > "$TMP/zombies.sh" <<'EOF2'
+ps -A -o stat=,ppid= | awk -v p="$PPID" '$2 == p && $1 ~ /^Z/ {n++} END {print n+0}'
+EOF2
+check 'aucun zombie après jobs/fg/bg'   "sleep 0.1 &${NL}sleep 0.1 &${NL}sh -c 'sleep 0.2' &${NL}fg${NL}sleep 0.3 > /dev/null &${NL}kill -STOP \$!${NL}bg${NL}sleep 0.5${NL}sh $TMP/zombies.sh" "sh -c 'sleep 0.2'${NL}0" 0
 
 echo "--- Jalon 6 (script) : $pass réussi(s), $fail échec(s)"
 [ "$fail" -eq 0 ]

@@ -80,7 +80,7 @@ start=$(date +%s)
 check "& rend la main tout de suite"  $'sleep 3 > /dev/null &\nsay rendu\n' "rendu" 0
 [ $(( $(date +%s) - start )) -lt 2 ] && ok "durée < 2 s (pas d'attente)" \
                                      || ko "le shell a attendu sleep 3"
-check_err "affiche le PID [n]"        "^\[[0-9][0-9]*\]$"
+check_err "affiche [n° de tâche] PID"  "^\[1\] [0-9][0-9]*$"
 check "& avec redirection"            $'say fond > bg.txt &\nsleep 0.3\nshow bg.txt\n' "fond" 0
 check "pipeline en arrière-plan"      $'say p -> tr p P > bg2 &\nsleep 0.3\nshow bg2\n' "P" 0
 check "builtin en & ne change rien"   $'go / &\nsleep 0.2\npath\n' "$TMP/w" 0
@@ -127,7 +127,7 @@ grep -q apres "$TMP/out" && [ "$CODE" -eq 0 ] && ok "Ctrl-C au prompt : le shell
 # Une tâche en & n'est PAS tuée par Ctrl-C.
 start_ocsh
 send "sleep 3 &"; sleep 0.3
-BGPID="$(tr -d '[]' < "$TMP/err")"
+BGPID="$(awk '{print $2}' "$TMP/err")"   # « [1] 1234 » -> 1234
 kill -INT -- "-$PID"; sleep 0.3
 kill -0 "$BGPID" 2>/dev/null && ok "Ctrl-C ne tue pas la tâche en &" \
                              || ko "la tâche en & a été tuée"

@@ -34,7 +34,7 @@ LDLIBS += $(RL_LIBS) -lreadline
 endif
 
 SRCS = main.c parser.c exec.c builtins.c signals.c expand.c history.c \
-       input.c script.c control.c
+       input.c script.c control.c jobs.c
 OBJS = $(SRCS:.c=.o)
 BIN  = ocsh
 
@@ -44,7 +44,7 @@ $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS) $(LDLIBS)
 
 # Dépendances vers les en-têtes : si un .h change, on recompile.
-HDR_SHELL = shell.h history.h
+HDR_SHELL = shell.h history.h jobs.h
 main.o:     main.c input.h script.h signals.h $(HDR_SHELL)
 parser.o:   parser.c parser.h expand.h $(HDR_SHELL)
 exec.o:     exec.c exec.h parser.h builtins.h script.h signals.h $(HDR_SHELL)
@@ -54,6 +54,7 @@ expand.o:   expand.c expand.h exec.h parser.h $(HDR_SHELL)
 history.o:  history.c history.h
 input.o:    input.c input.h signals.h builtins.h parser.h $(HDR_SHELL)
 script.o:   script.c script.h control.h expand.h signals.h $(HDR_SHELL)
+jobs.o:     jobs.c parser.h signals.h $(HDR_SHELL)
 control.o:  control.c control.h exec.h expand.h parser.h signals.h $(HDR_SHELL)
 
 debug: CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer

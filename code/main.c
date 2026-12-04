@@ -48,6 +48,7 @@ static void repl(shell_t *sh, int interactive)
 
     run_rc_files(sh); /* ~/.ocshrc puis ./.ocshrc */
     while (sh->running) {
+        jobs_update(sh, interactive); /* « [1] Terminé ... » avant le prompt */
         const char *prompt = script_pending(&sc) ? PROMPT_MORE : PROMPT;
         char *line;
         int r = input_read(&line, interactive, prompt);
@@ -72,8 +73,9 @@ int main(int argc, char **argv)
     /* isatty(0) : l'entrée standard (descripteur 0) est-elle un terminal ? */
     int interactive = (argc < 2) && isatty(STDIN_FILENO);
 
-    if (setup_shell_signals() == -1)
+    if (setup_shell_signals(interactive) == -1)
         return 1;
+    jobs_init(&sh, interactive); /* groupes de processus si interactif */
 
     if (argc >= 2) {             /* mode script : ./ocsh fichier */
         if (run_file(argv[1], &sh) == -1) {
@@ -87,6 +89,7 @@ int main(int argc, char **argv)
     }
 
     hist_free(&sh.hist);
+    jobs_free(&sh.jobs);
     /* Comme bash, le shell quitte avec le code de la dernière commande
      * (ou avec le code donné à « quit »). */
     return sh.last_status;

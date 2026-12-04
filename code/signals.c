@@ -19,6 +19,18 @@
 volatile sig_atomic_t g_sigint_received = 0;
 
 /*
+ * Liste des fils récupérés par le handler de SIGCHLD, en attente d'être
+ * traités par le programme principal (jobs.c). Variables globales
+ * justifiées : c'est le seul moyen pour un handler de transmettre des
+ * informations. Le programme principal ne les lit qu'avec SIGCHLD bloqué :
+ * le handler ne peut donc pas les modifier en même temps.
+ */
+#define MAX_EVENTS 256
+static pid_t g_event_pid[MAX_EVENTS];
+static int g_event_status[MAX_EVENTS];
+static volatile sig_atomic_t g_event_count = 0;
+
+/*
  * Handler de SIGINT : on note seulement que Ctrl-C a été pressé.
  * Un handler doit être minimal : printf, malloc... sont interdits ici
  * (pas « async-signal-safe ») car le signal a pu couper le programme au
@@ -35,9 +47,12 @@ static void on_sigint(int sig)
  * arrière-plan), pour qu'aucun ne reste zombie.
  *   - waitpid(-1, ...) : n'importe quel fils ;
  *   - WNOHANG          : ne pas bloquer s'il n'y en a plus ;
+ *   - WUNTRACED        : signaler aussi les fils STOPPÉS (ex. kill -STOP) ;
  *   - la boucle while  : plusieurs fils peuvent mourir en même temps mais
  *     le noyau ne garde qu'UN SIGCHLD en attente (les signaux ne
  *     s'empilent pas). Un seul waitpid laisserait donc des zombies.
+ * Chaque fils récupéré est noté (pid, statut) pour mettre à jour les jobs
+ * plus tard, hors du handler.
  * waitpid peut modifier errno : on le restaure pour ne pas perturber le
  * code que le signal a interrompu.
  */
@@ -46,9 +61,31 @@ static void on_sigchld(int sig)
     (void)sig;
     int saved_errno = errno;
     int st;
-    while (waitpid(-1, &st, WNOHANG) > 0)
-        ; /* rien d'autre à faire : le zombie est supprimé */
+    pid_t pid;
+    while ((pid = waitpid(-1, &st, WNOHANG | WUNTRACED)) > 0) {
+        if (g_event_count < MAX_EVENTS) {
+            g_event_pid[g_event_count] = pid;
+            g_event_status[g_event_count] = st;
+            g_event_count++;
+        }
+    }
     errno = saved_errno;
+}
+
+int take_child_events(pid_t *pids, int *statuses, int max)
+{
+    int n = (g_event_count < max) ? g_event_count : max;
+    for (int i = 0; i < n; i++) {
+        pids[i] = g_event_pid[i];
+        statuses[i] = g_event_status[i];
+    }
+    /* décaler les événements restants au début de la liste */
+    for (int i = n; i < g_event_count; i++) {
+        g_event_pid[i - n] = g_event_pid[i];
+        g_event_status[i - n] = g_event_status[i];
+    }
+    g_event_count -= n;
+    return n;
 }
 
 /* Installe handler pour sig avec les options flags. */
@@ -72,16 +109,22 @@ static int install(int sig, void (*handler)(int), int flags)
  *           le prompt. Le shell, lui, ne meurt pas.
  * SIGCHLD : SA_RESTART : la fin d'une tâche en arrière-plan ne doit PAS
  *           interrompre la lecture de la commande : le noyau relance read().
- *           SA_NOCLDSTOP : pas de SIGCHLD quand un fils est seulement stoppé.
  * SIGQUIT : Ctrl-\ ignoré par le shell (sinon il serait tué).
+ * En mode interactif (contrôle des tâches), le shell ignore aussi :
+ *   SIGTSTP : Ctrl-Z ne doit pas stopper le shell lui-même ;
+ *   SIGTTOU : sinon tcsetpgrp() stopperait le shell quand il reprend le
+ *             terminal alors qu'il n'est pas au premier plan ;
+ *   SIGTTIN : idem pour une lecture du terminal.
  */
-int setup_shell_signals(void)
+int setup_shell_signals(int interactive)
 {
-    if (install(SIGINT, on_sigint, 0) == -1)
+    if (install(SIGINT, on_sigint, 0) == -1 ||
+        install(SIGCHLD, on_sigchld, SA_RESTART) == -1 ||
+        install(SIGQUIT, SIG_IGN, 0) == -1)
         return -1;
-    if (install(SIGCHLD, on_sigchld, SA_RESTART | SA_NOCLDSTOP) == -1)
-        return -1;
-    if (install(SIGQUIT, SIG_IGN, 0) == -1)
+    if (interactive && (install(SIGTSTP, SIG_IGN, 0) == -1 ||
+                        install(SIGTTOU, SIG_IGN, 0) == -1 ||
+                        install(SIGTTIN, SIG_IGN, 0) == -1))
         return -1;
     return 0;
 }
@@ -103,6 +146,9 @@ void reset_child_signals(int background)
     install(SIGINT, int_action, 0);
     install(SIGQUIT, int_action, 0);
     install(SIGCHLD, SIG_DFL, 0);
+    install(SIGTSTP, SIG_DFL, 0);
+    install(SIGTTIN, SIG_DFL, 0);
+    install(SIGTTOU, SIG_DFL, 0);
 
     sigset_t empty;
     sigemptyset(&empty);

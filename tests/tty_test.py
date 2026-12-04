@@ -156,6 +156,47 @@ type_keys(fd, b"say fin\n")
 read_until(fd, "fin\r\n", 2)
 
 read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"sleep 100\n")          # Ctrl-Z : stoppe la commande
+pump(fd, 0.3)
+type_keys(fd, b"\x1a")
+out = read_until(fd, "ocsh> ", 3)
+check("Ctrl-Z stoppe sleep 100 et rend le prompt",
+      "Stoppé" in out and "sleep 100" in out, out)
+
+type_keys(fd, b"jobs\n")
+out = read_until(fd, "ocsh> ", 2)
+check("jobs : [1] Stoppé", "[1]  Stoppé    sleep 100" in out, out)
+
+type_keys(fd, b"bg\n")
+out = read_until(fd, "ocsh> ", 2)
+type_keys(fd, b"jobs\n")
+out += read_until(fd, "ocsh> ", 2)
+check("bg : la tâche repart en arrière-plan",
+      "[1]  sleep 100 &" in out and "[1]  En cours  sleep 100" in out, out)
+
+type_keys(fd, b"fg\n")                 # fg puis Ctrl-C : la tâche meurt
+pump(fd, 0.3)
+type_keys(fd, b"\x03")
+read_until(fd, "ocsh> ", 3)
+type_keys(fd, b"say $?\n")
+out = read_until(fd, "130\r\n", 2)
+check("fg au premier plan, puis Ctrl-C : $? = 130", printed("130", out), out)
+
+read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"sleep 0.2 &\n")        # fin d'une tâche signalée au prompt
+pump(fd, 0.6)
+type_keys(fd, b"\n")
+out = read_until(fd, "Terminé", 2) + read_until(fd, "ocsh> ", 1)
+check("fin d'une tâche & signalée : [1] Terminé",
+      "[1]  Terminé   sleep 0.2" in out, out)
+
+read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"\x1a")                 # Ctrl-Z au prompt : le shell continue
+type_keys(fd, b"say toujours\n")
+out = read_until(fd, "toujours\r\n\x1b", 2) + read_until(fd, "ocsh> ", 1)
+check("Ctrl-Z au prompt n'arrête pas le shell", printed("toujours", out), out)
+
+read_until(fd, "ocsh> ", 1)
 code = finish(pid, fd)
 check("Ctrl-D quitte (code de la dernière commande : 0)", code == 0)
 

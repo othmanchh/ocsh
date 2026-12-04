@@ -445,6 +445,10 @@ int parse_line(const char *line, pipeline_t *pl, const shell_t *sh)
     int ret = tokenize(line, &lx);
     if (ret == PARSE_OK)
         ret = build_pipeline(&lx.toks, pl);
+    if (ret == PARSE_OK && (pl->text = strdup(line)) == NULL) {
+        perror("strdup");
+        ret = PARSE_ERR_MEM;
+    }
 
     free_tokens(&lx.toks); /* les tokens ne servent plus : tout est copié */
     free(lx.word);
@@ -467,5 +471,6 @@ void free_pipeline(pipeline_t *pl)
     for (int i = 0; i < pl->count; i++)
         free_command(&pl->cmds[i]);
     free(pl->cmds);
+    free(pl->text);
     memset(pl, 0, sizeof(*pl));
 }

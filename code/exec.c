@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include "exec.h"
 #include "builtins.h"
+#include "jobs.h"
 #include "script.h"
 #include "signals.h"
 
@@ -169,22 +170,46 @@ static void plug(int fd, int target)
 }
 
 /*
+ * Contrôle des tâches (mode interactif seulement). Le fils entre dans le
+ * groupe de processus du job :
+ *   setpgid(0, pgid) : pgid == 0 -> nouveau groupe dont il est le chef
+ *                      (1re commande) ; sinon il rejoint ce groupe.
+ *   tcsetpgrp        : un job au premier plan reçoit le terminal (Ctrl-C,
+ *                      Ctrl-Z, lecture du clavier). Le père le fait aussi :
+ *                      peu importe qui passe en premier.
+ * Fait AVANT reset_child_signals : SIGTTOU est encore ignoré, sinon
+ * tcsetpgrp depuis un groupe en arrière-plan stopperait le fils.
+ */
+static void join_job_group(const shell_t *sh, pid_t pgid, int background)
+{
+    if (!sh->job_control)
+        return;
+    if (setpgid(0, pgid) == -1)
+        perror("setpgid");
+    if (!background && tcsetpgrp(STDIN_FILENO, getpgrp()) == -1)
+        perror("tcsetpgrp");
+}
+
+/*
  * Code exécuté UNIQUEMENT dans le fils numéro i de la pipeline.
  *   in_fd   : extrémité LECTURE du tube précédent (ou -1 pour le 1er)
- *   out_fd  : extrémité ÉCRITURE du tube suivant  (ou -1 pour le dernier)
- *   unused  : extrémité LECTURE du tube suivant : c'est la commande
+ *   fds[1]  : extrémité ÉCRITURE du tube suivant  (ou -1 pour le dernier)
+ *   fds[0]  : extrémité LECTURE du tube suivant : c'est la commande
  *             suivante qui la lit, pas nous => on la ferme.
  * Ordre important : tubes d'abord, fichiers ensuite. Dans
  * « say hi > f -> wc », la redirection vers f remplace donc le tube.
  */
-static void child_process(const command_t *cmd, shell_t *sh, int in_fd,
-                          int out_fd, int unused, int background)
+static void child_process(const pipeline_t *pl, int i, shell_t *sh,
+                          int in_fd, const int fds[2], pid_t pgid)
 {
-    reset_child_signals(background);
-    if (unused != -1)
-        close(unused);
+    const command_t *cmd = &pl->cmds[i];
+
+    join_job_group(sh, pgid, pl->background);
+    reset_child_signals(pl->background);
+    if (fds[0] != -1)
+        close(fds[0]);
     plug(in_fd, STDIN_FILENO);
-    plug(out_fd, STDOUT_FILENO);
+    plug(fds[1], STDOUT_FILENO);
     if (apply_redirections(cmd) == -1)
         _exit(1);
 
@@ -201,7 +226,19 @@ static void child_process(const command_t *cmd, shell_t *sh, int in_fd,
 /* ------------------------------------------------------------------ */
 
 /*
+ * Père : range le fils pid dans le groupe du job (même appel que dans le
+ * fils, pour ne pas dépendre de l'ordre d'exécution). EACCES : le fils a
+ * déjà fait execvp ; il s'est alors déjà rangé lui-même.
+ */
+static void set_child_group(const shell_t *sh, pid_t pid, pid_t pgid)
+{
+    if (sh->job_control && setpgid(pid, pgid) == -1 && errno != EACCES)
+        perror("setpgid");
+}
+
+/*
  * Lance les commandes de pl, reliées par des tubes. Remplit pids[] et
+ * *pgid (groupe du job = PID de la 1re commande, si job control), et
  * retourne le nombre de fils réellement créés (< pl->count si erreur).
  *
  * Règle d'or : chaque extrémité de tube doit être fermée dans TOUS les
@@ -210,7 +247,8 @@ static void child_process(const command_t *cmd, shell_t *sh, int in_fd,
  * d'écriture ouverte. Si le shell oubliait de fermer fds[1], wc
  * attendrait pour toujours.
  */
-static int launch_stages(const pipeline_t *pl, shell_t *sh, pid_t *pids)
+static int launch_stages(const pipeline_t *pl, shell_t *sh, pid_t *pids,
+                         pid_t *pgid)
 {
     int in_fd = -1; /* lecture du tube précédent (-1 : stdin normal) */
     int launched = 0;
@@ -230,9 +268,11 @@ static int launch_stages(const pipeline_t *pl, shell_t *sh, pid_t *pids)
             break;
         }
         if (pid == 0) /* fils : ne revient jamais */
-            child_process(&pl->cmds[i], sh, in_fd, fds[1], fds[0],
-                          pl->background);
+            child_process(pl, i, sh, in_fd, fds, *pgid);
 
+        if (*pgid == 0 && sh->job_control)
+            *pgid = pid;  /* la 1re commande est le chef du groupe */
+        set_child_group(sh, pid, *pgid);
         pids[launched++] = pid;
         /* Père : le fils i a sa propre copie de in_fd et fds[1] ; le shell
          * ne lit ni n'écrit dans les tubes, il ferme donc ses copies. */
@@ -252,6 +292,7 @@ static int launch_stages(const pipeline_t *pl, shell_t *sh, pid_t *pids)
  * Quand un fils meurt, le noyau garde une trace (PID + code) : c'est un
  * ZOMBIE. waitpid lit cette trace et la supprime.
  * EINTR : l'attente a été interrompue par un signal (Ctrl-C) ; on recommence.
+ * (Sert pour $(...) ; les jobs sont attendus par jobs.c.)
  */
 static int wait_child(pid_t pid)
 {
@@ -269,20 +310,11 @@ static int wait_child(pid_t pid)
     return 1;
 }
 
-/* Attend tous les fils ; le code de la pipeline est celui du DERNIER. */
-static int wait_all(const pid_t *pids, int n)
-{
-    int status = 0;
-    for (int i = 0; i < n; i++)
-        status = wait_child(pids[i]);
-    if (status == 128 + SIGINT)  /* Ctrl-C : le terminal a affiché « ^C » */
-        fputc('\n', stderr);     /* sans retour à la ligne */
-    return status;
-}
-
 /*
- * Lance les fils, puis attend (premier plan) ou rend la main (arrière-plan).
- * SIGCHLD est bloqué pendant ce temps : voir block_sigchld() dans signals.c.
+ * Lance les fils et les enregistre comme un job, puis attend (premier
+ * plan, jobs.c) ou rend la main (arrière-plan). SIGCHLD est bloqué pendant
+ * le lancement : le handler ne doit pas récupérer un fils avant qu'il soit
+ * enregistré dans la table des jobs.
  */
 static int run_forked(const pipeline_t *pl, shell_t *sh)
 {
@@ -296,23 +328,26 @@ static int run_forked(const pipeline_t *pl, shell_t *sh)
     fflush(stdout);
 
     sigset_t old;
+    pid_t pgid = 0;
     block_sigchld(&old);
-    int launched = launch_stages(pl, sh, pids);
+    int launched = launch_stages(pl, sh, pids, &pgid);
+    job_t *job = (launched > 0) ? job_add(sh, pids, launched, pgid, pl->text)
+                                : NULL;
+    restore_sigmask(&old); /* les SIGCHLD en attente sont délivrés ici */
+    free(pids);
+    if (job == NULL)
+        return 1;
+
     int status;
     if (pl->background) {
         /* Arrière-plan : on n'attend pas. Le handler de SIGCHLD fera le
-         * waitpid plus tard, quand la tâche se terminera. */
-        if (launched > 0) {
-            sh->last_bg_pid = pids[launched - 1];
-            fprintf(stderr, "[%d]\n", (int)sh->last_bg_pid);
-        }
+         * waitpid quand la tâche se terminera. */
+        sh->last_bg_pid = job->pids[job->npids - 1];
+        fprintf(stderr, "[%d] %d\n", job->id, (int)sh->last_bg_pid);
         status = 0;
     } else {
-        status = wait_all(pids, launched);
+        status = job_wait_fg(sh, job, 0);
     }
-    restore_sigmask(&old); /* les SIGCHLD en attente sont délivrés ici */
-
-    free(pids);
     return (launched < pl->count) ? 1 : status;
 }
 
@@ -417,6 +452,7 @@ static void capture_child(const char *cmdline, const shell_t *sh, int fds[2],
     close(fds[1]);                     /* reste accessible via le fd 1 */
 
     shell_t sub = *sh;                 /* copie de l'état : un sous-shell */
+    sub.job_control = 0;               /* pas de groupes dans un sous-shell */
     run_commands(cmdline, &sub);       /* accepte « ; », if, for, while */
     fflush(stdout);                    /* _exit ne vide pas les tampons */
     _exit(sub.last_status);

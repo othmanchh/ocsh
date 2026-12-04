@@ -68,7 +68,7 @@ check '$? en simples : littéral'        "false${NL}say '\$?'"            "\$?" 
 # ---------- $! et $$ ----------
 check '$! avant tout & -> vide'         'say [$!]'                       "[]" 0
 out="$(cd "$TMP/w" && printf 'sleep 0.1 > /dev/null &\nsay $!\n' | "$OCSH" 2>"$TMP/err")"
-[ "[$out]" = "$(cat "$TMP/err")" ] && ok '$! = PID affiché par &' \
+[ "[1] $out" = "$(cat "$TMP/err")" ] && ok '$! = PID affiché par &' \
                                    || ko '$!' "sortie [$out] stderr [$(cat "$TMP/err")]"
 out="$(printf 'say $$\nsh -c '"'"'echo $PPID'"'"'\n' | "$OCSH")"
 l1="${out%%$NL*}"; l2="${out##*$NL}"
