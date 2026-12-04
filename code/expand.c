@@ -1,6 +1,8 @@
 /*
  * expand.c — Calcul de la valeur des variables.
  *
+ * $(cmd) et `cmd` sont exécutées par capture_output() (exec.c).
+ *
  * Toutes les variables de ocsh sont des variables d'ENVIRONNEMENT :
  * getenv() lit le tableau environ du processus (aucun appel système, c'est
  * de la mémoire du processus). Comme fork() copie ce tableau et execvp()
@@ -13,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "expand.h"
+#include "exec.h"
 
 static int is_name_start(char c)
 {
@@ -83,6 +86,66 @@ static int expand_braces(const char *p, char **value)
     return *value ? (int)(len + 3) : EXPAND_ERR_MEM; /* $ { nom } */
 }
 
+/*
+ * Cherche la « ) » qui ferme le « $( » : on compte les parenthèses pour
+ * accepter $(say $(path)), et on ignore celles entre guillemets.
+ */
+static const char *find_closing_paren(const char *p)
+{
+    int depth = 1;
+    char quote = 0;
+    for (; *p != '\0'; p++) {
+        if (quote != 0) {
+            if (*p == quote)
+                quote = 0;         /* fin de la zone entre guillemets */
+        } else if (*p == '\'' || *p == '"') {
+            quote = *p;
+        } else if (*p == '(') {
+            depth++;
+        } else if (*p == ')' && --depth == 0) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/* Exécute la commande [start, end) et met sa sortie dans *value. */
+static int substitute(const char *start, const char *end, const shell_t *sh,
+                      char **value)
+{
+    char *cmdline = strndup(start, (size_t)(end - start));
+    if (cmdline == NULL) {
+        perror("strndup");
+        return EXPAND_ERR_MEM;
+    }
+    *value = capture_output(cmdline, sh);
+    free(cmdline);
+    return (*value != NULL) ? 0 : EXPAND_ERR_MEM;
+}
+
+/* « $(commande) » : p pointe sur le « $ ». */
+static int expand_command(const char *p, const shell_t *sh, char **value)
+{
+    const char *end = find_closing_paren(p + 2);
+    if (end == NULL) {
+        fprintf(stderr, "ocsh: erreur de syntaxe : « $( » sans « ) »\n");
+        return EXPAND_ERR_SYNTAX;
+    }
+    int ret = substitute(p + 2, end, sh, value);
+    return (ret < 0) ? ret : (int)(end - p + 1);
+}
+
+int expand_backquote(const char *p, const shell_t *sh, char **value)
+{
+    const char *end = strchr(p + 1, '`');
+    if (end == NULL) {
+        fprintf(stderr, "ocsh: erreur de syntaxe : « ` » non fermé\n");
+        return EXPAND_ERR_SYNTAX;
+    }
+    int ret = substitute(p + 1, end, sh, value);
+    return (ret < 0) ? ret : (int)(end - p + 1);
+}
+
 int expand_dollar(const char *p, const shell_t *sh, char **value)
 {
     char c = p[1]; /* le caractère après « $ » */
@@ -98,6 +161,8 @@ int expand_dollar(const char *p, const shell_t *sh, char **value)
         *value = number_to_string((long)getpid());
     } else if (c == '{') {
         return expand_braces(p, value);
+    } else if (c == '(') {                 /* $(commande)                */
+        return expand_command(p, sh, value);
     } else if (is_name_start(c)) {         /* $NOM : le plus long nom    */
         size_t len = 1;
         while (is_name_char(p[1 + len]))

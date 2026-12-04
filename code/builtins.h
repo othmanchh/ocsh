@@ -12,6 +12,12 @@
 #include "parser.h"
 #include "shell.h"
 
+#include <stddef.h>
+
+/* i-ème nom de commande ocsh (builtins puis alias), NULL après le dernier.
+ * Sert à la complétion avec Tab. */
+const char *command_name(size_t i);
+
 /* Vrai si name est un builtin de ocsh (go, quit, path, say...). */
 int is_builtin(const char *name);
 

@@ -1,5 +1,5 @@
 /*
- * expand.h — Expansion des variables : $VAR, ${VAR}, $?, $!, $$.
+ * expand.h — Expansions : $VAR, ${VAR}, $?, $!, $$, $(cmd) et `cmd`.
  *
  * Le parser appelle expand_dollar() chaque fois qu'il rencontre un « $ »
  * (hors guillemets simples). C'est le parser qui décide ensuite quoi faire
@@ -25,6 +25,13 @@
  *   EXPAND_ERR_MEM / EXPAND_ERR_SYNTAX (ex. « ${X » sans « } »).
  */
 int expand_dollar(const char *p, const shell_t *sh, char **value);
+
+/*
+ * p pointe sur un « ` ». Exécute la commande jusqu'au « ` » suivant et
+ * renvoie sa sortie dans *value. Retourne le nombre de caractères lus, ou
+ * EXPAND_ERR_xxx (ex. « ` » non fermé).
+ */
+int expand_backquote(const char *p, const shell_t *sh, char **value);
 
 /* Vrai si les len premiers caractères de s forment un nom de variable
  * valide : lettres, chiffres, '_', sans chiffre au début. */

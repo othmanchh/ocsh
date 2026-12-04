@@ -16,13 +16,18 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 | 2 | Builtins, alias, redirections `>` `>>` `<` | fait |
 | 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | fait |
 | 4 | Variables et expansion | fait |
-| 5 | `$(...)`, `.ocshrc`, historique, complétion | à faire |
+| 5 | `$(...)`, `.ocshrc`, historique, complétion | fait |
 | 6 | Mode script (if/for/while), jobs | à faire |
 
 ## Prérequis
 
 - Un système POSIX (Linux visé ; testé aussi sous macOS)
 - `cc` (gcc ou clang) et `make`
+- Optionnel : GNU readline, pour l'édition de ligne, les flèches et la
+  complétion avec Tab (`sudo apt install libreadline-dev` sous Linux,
+  `brew install readline` sous macOS). Le `Makefile` la détecte tout seul ;
+  sans elle, ocsh fonctionne quand même (sans Tab ni flèches).
+- Pour `make test` : `bash` et `python3` (tests en pseudo-terminal).
 
 ## Compilation et exécution
 
@@ -32,6 +37,7 @@ make          # produit ./ocsh
 ./ocsh        # lance le shell interactif (Ctrl-D pour quitter)
 make test     # lance les tests de tests/
 make debug    # version avec AddressSanitizer / UBSan
+make READLINE=0   # forcer la version sans readline
 make clean
 ```
 
@@ -39,7 +45,7 @@ make clean
 
 ```
 code/      sources C + Makefile
-tests/     scripts de test mN.sh (un par jalon)
+tests/     scripts de test mN.sh (un par jalon) + tty_test.py (clavier)
 docs/      documentation
 ```
 
@@ -136,6 +142,56 @@ Sans guillemets, la valeur d'une variable est redécoupée sur les blancs
 (comme bash) : avec `L="a  b"`, `$L` donne deux arguments et `"$L"` un seul.
 `""` et `''` donnent un argument vide.
 
+### Substitution de commande
+
+`$(commande)` ou `` `commande` `` est remplacé par ce que la commande écrit
+sur sa sortie standard (sans les retours à la ligne finaux) :
+
+```
+ocsh> say "Nous sommes dans $(path)"
+ocsh> X=$(show f.txt -> wc -l)
+ocsh> say $(say $(say imbriqué))
+```
+
+La commande est exécutée dans un **sous-shell** (un fils de ocsh) : `go`,
+`export` ou `quit` à l'intérieur n'ont pas d'effet sur le shell. Comme pour
+les variables, la sortie est découpée en mots sauf entre `"..."`.
+
+### Historique
+
+| commande | effet |
+|----------|-------|
+| `past` | affiche l'historique numéroté |
+| `past n` | les `n` dernières commandes |
+| `!!` | réexécute la commande précédente (`!! -> wc` : avec une suite) |
+| `!n` | réexécute la commande numéro `n` |
+| flèches ↑ ↓ | parcourir l'historique (avec readline) |
+
+La commande rappelée est affichée avant d'être exécutée. Les 1000 dernières
+commandes sont gardées en mémoire (pas de fichier d'historique).
+
+### Complétion (Tab)
+
+Avec readline : Tab complète le **nom de commande** (en début de ligne ou
+après `->`) parmi les commandes internes et les alias de ocsh, puis les
+**noms de fichiers** pour les autres mots.
+Sans readline (version minimale) : pas de complétion ni de flèches ; on
+utilise `past`, `!!` et `!n` pour rappeler une commande.
+
+### Fichier `.ocshrc` et commentaires
+
+Au démarrage, ocsh exécute `~/.ocshrc` puis `./.ocshrc` (une seule fois si
+c'est le même fichier), ligne par ligne. Exemple :
+
+```
+# ~/.ocshrc
+export EDITOR=nano
+say Bienvenue dans ocsh
+```
+
+Un `#` en début de mot commence un commentaire jusqu'à la fin de la ligne
+(`say a # b` affiche `a` ; `say a#b` affiche `a#b`).
+
 ## Codes de retour
 
 | Code | Signification |
@@ -157,6 +213,8 @@ Sans guillemets, la valeur d'une variable est redécoupée sur les blancs
   (donc aussi celui des commandes lancées ensuite).
 - `NOM=valeur commande` (variable pour une seule commande) n'est pas géré.
 - Pas de `~`, ni de jokers (`*`, `?`), ni de `$1`... (paramètres de script).
+- Le code de retour d'une substitution `$(...)` n'est pas reporté dans `$?`.
+- Pas de complétion des commandes du `PATH` (seulement celles de ocsh).
 - Pas encore de message quand une tâche en `&` se termine (prévu avec
   `jobs`).
 - Les messages d'erreur du système (`strerror`) sont en anglais.

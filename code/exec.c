@@ -1,6 +1,6 @@
 /*
  * exec.c — Création de processus, redirections et tubes.
- * Appels système : fork, execvp, waitpid, pipe, open, dup, dup2, close.
+ * Appels système : fork, execvp, waitpid, pipe, open, dup, dup2, close, read.
  *
  * Exemple : « show f.txt -> wc -l »
  *
@@ -338,4 +338,127 @@ int run_pipeline(pipeline_t *pl, shell_t *sh)
         return run_builtin_redirected(&pl->cmds[0], sh);
 
     return run_forked(pl, sh);
+}
+
+void run_line(const char *line, shell_t *sh)
+{
+    pipeline_t pl;
+    int ret = parse_line(line, &pl, sh);
+    if (ret == PARSE_ERR_SYNTAX) {
+        sh->last_status = 2; /* convention des shells : erreur de syntaxe */
+        return;
+    }
+    if (ret != PARSE_OK) {
+        sh->last_status = 1; /* plus de mémoire, déjà signalé par perror */
+        return;
+    }
+    if (pl.count > 0)
+        sh->last_status = run_pipeline(&pl, sh);
+    free_pipeline(&pl);
+}
+
+/* ------------------------------------------------------------------ */
+/* Substitution de commande : $(...) et `...`                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Lit TOUT ce qui arrive sur fd jusqu'à la fin (EOF), dans une chaîne
+ * allouée qui grandit au besoin.
+ * read(fd, buf, n) : appel système qui copie au plus n octets du tube
+ * (mémoire du noyau) vers buf. Il bloque tant que le tube est vide ;
+ * il renvoie 0 (EOF) quand le tube est vide ET qu'aucun processus n'a
+ * plus l'extrémité d'écriture ouverte.
+ */
+static char *read_all(int fd)
+{
+    size_t len = 0;
+    size_t cap = 256;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        perror("malloc");
+        return NULL;
+    }
+    for (;;) {
+        if (len + 1 == cap) { /* plein (on garde 1 place pour '\0') */
+            char *tmp = realloc(buf, cap * 2);
+            if (tmp == NULL) {
+                perror("realloc");
+                break;
+            }
+            buf = tmp;
+            cap *= 2;
+        }
+        ssize_t n = read(fd, buf + len, cap - len - 1);
+        if (n == 0)
+            break;                     /* EOF : le fils a fini d'écrire */
+        if (n == -1) {
+            if (errno == EINTR)
+                continue;              /* interrompu par un signal */
+            perror("read");
+            break;
+        }
+        len += (size_t)n;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+/* Code du fils : sous-shell dont stdout est l'entrée du tube. */
+static void capture_child(const char *cmdline, const shell_t *sh, int fds[2],
+                          const sigset_t *old_mask)
+{
+    restore_sigmask(old_mask);
+    close(fds[0]);                     /* le fils ne lit pas le tube */
+    if (dup2(fds[1], STDOUT_FILENO) == -1) {
+        perror("dup2");
+        _exit(1);
+    }
+    close(fds[1]);                     /* reste accessible via le fd 1 */
+
+    shell_t sub = *sh;                 /* copie de l'état : un sous-shell */
+    run_line(cmdline, &sub);
+    fflush(stdout);                    /* _exit ne vide pas les tampons */
+    _exit(sub.last_status);
+}
+
+/*
+ * Ordre IMPORTANT dans le père :
+ *   1. close(fds[1]) : sinon le père garde lui-même une extrémité
+ *      d'écriture et read() n'obtiendra jamais EOF (blocage) ;
+ *   2. lire TOUT, PUIS waitpid. Dans l'autre ordre, si la sortie dépasse
+ *      la taille du tube (64 Ko sous Linux), le fils se bloque dans
+ *      write() en attendant qu'on lise, et nous dans waitpid en attendant
+ *      qu'il finisse : interblocage.
+ */
+char *capture_output(const char *cmdline, const shell_t *sh)
+{
+    int fds[2];
+    if (pipe(fds) == -1) {
+        perror("pipe");
+        return NULL;
+    }
+    fflush(stdout); /* sinon le fils écrirait notre tampon dans le tube */
+    sigset_t old;
+    block_sigchld(&old); /* le handler ne doit pas « voler » ce fils */
+    pid_t pid = fork();
+    if (pid == -1) {
+        perror("fork");
+        close(fds[0]);
+        close(fds[1]);
+        restore_sigmask(&old);
+        return NULL;
+    }
+    if (pid == 0)
+        capture_child(cmdline, sh, fds, &old);
+
+    close(fds[1]);                     /* 1. */
+    char *out = read_all(fds[0]);      /* 2. lire jusqu'à EOF... */
+    close(fds[0]);
+    wait_child(pid);                   /* ...puis récupérer le fils */
+    restore_sigmask(&old);
+
+    size_t len = (out != NULL) ? strlen(out) : 0;
+    while (len > 0 && out[len - 1] == '\n') /* comme bash : on retire */
+        out[--len] = '\0';                  /* les '\n' de la fin     */
+    return out;
 }

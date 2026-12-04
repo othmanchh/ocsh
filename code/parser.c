@@ -10,6 +10,8 @@
  *   - '...'  : tout est littéral (ni $, ni opérateur, ni blanc spécial) ;
  *   - "..."  : $ est remplacé, mais blancs et opérateurs restent du texte ;
  *   - \x     : hors guillemets, x est pris littéralement ;
+ *   - $(cmd) et `cmd` : remplacés par la sortie de cmd ;
+ *   - # en début de mot : commentaire jusqu'à la fin de la ligne ;
  *   - $VAR non entre guillemets : la valeur est redécoupée sur les blancs
  *     (comme bash) : avec L="a  b", « say $L » reçoit 2 arguments.
  */
@@ -195,11 +197,15 @@ static int add_value(lexer_t *lx, const char *value, int quoted)
     return PARSE_OK;
 }
 
-/* « $... » : calcule la valeur (expand.c) puis l'ajoute au mot. */
+/*
+ * « $... » ou « `...` » : calcule la valeur (expand.c) puis l'ajoute au
+ * mot en cours.
+ */
 static int read_dollar(lexer_t *lx, const char **pp, int quoted)
 {
     char *value;
-    int used = expand_dollar(*pp, lx->sh, &value);
+    int used = (**pp == '`') ? expand_backquote(*pp, lx->sh, &value)
+                             : expand_dollar(*pp, lx->sh, &value);
     if (used < 0)
         return used; /* EXPAND_ERR_xxx == PARSE_ERR_xxx */
     if (used == 0) { /* « $ » seul : caractère normal */
@@ -238,7 +244,7 @@ static int read_double_quoted(lexer_t *lx, const char **pp)
         if (*p == '\\' && p[1] != '\0' && strchr("$\"\\`", p[1]) != NULL) {
             ret = add_char(lx, p[1]);
             p += 2;
-        } else if (*p == '$') {
+        } else if (*p == '$' || *p == '`') {
             ret = read_dollar(lx, &p, 1);
         } else {
             ret = add_char(lx, *p);
@@ -261,7 +267,7 @@ static int read_word_part(lexer_t *lx, const char **pp)
         return read_single_quoted(lx, pp);
     if (*p == '"')
         return read_double_quoted(lx, pp);
-    if (*p == '$')
+    if (*p == '$' || *p == '`')
         return read_dollar(lx, pp, 0);
     if (*p == '\\' && p[1] != '\0') { /* \x : x littéral */
         *pp = p + 2;
@@ -277,7 +283,9 @@ static int tokenize(const char *line, lexer_t *lx)
     const char *p = line;
     int ret = PARSE_OK;
     while (*p != '\0' && ret == PARSE_OK) {
-        if (is_blank(*p)) {               /* blanc : fin du mot en cours */
+        if (*p == '#' && !lx->has_word) { /* « # » en début de mot :     */
+            break;                        /* commentaire jusqu'à la fin  */
+        } else if (is_blank(*p)) {        /* blanc : fin du mot en cours */
             ret = end_word(lx);
             p++;
         } else if (starts_operator(p)) {  /* opérateur : -> < > >> & */

@@ -137,6 +137,22 @@ static int bi_say(const command_t *cmd, shell_t *sh)
     return 0;
 }
 
+/* past [n] : affiche l'historique numéroté (les n dernières commandes). */
+static int bi_past(const command_t *cmd, shell_t *sh)
+{
+    int n = 0;
+    if (cmd->argc > 1) {
+        char *end;
+        n = (int)strtol(cmd->argv[1], &end, 10);
+        if (end == cmd->argv[1] || *end != '\0' || n < 0) {
+            fprintf(stderr, "past: %s : nombre attendu\n", cmd->argv[1]);
+            return 1;
+        }
+    }
+    hist_print(&sh->hist, n);
+    return 0;
+}
+
 static int bi_osinfo(const command_t *cmd, shell_t *sh)
 {
     (void)cmd;
@@ -213,6 +229,7 @@ static const struct {
     { "path",   bi_path,   "path             afficher le répertoire (pwd)" },
     { "say",    bi_say,    "say mots...      afficher du texte (echo)" },
     { "info",   bi_info,   "info             afficher cette aide (help)" },
+    { "past",   bi_past,   "past [n]         historique numéroté (history)" },
     { "osinfo", bi_osinfo, "osinfo           afficher le nom du cours" },
     { "export", bi_export, "export VAR=val   définir une variable" },
 };
@@ -244,7 +261,19 @@ static int bi_info(const command_t *cmd, shell_t *sh)
     printf("Variables    : NOM=valeur, $NOM, ${NOM}, $? (dernier code),\n"
            "               $! (PID du dernier &), $$ (PID du shell)\n");
     printf("Guillemets   : '...' littéral, \"...\" avec expansion de $\n");
+    printf("Substitution : $(commande) ou `commande` (sortie de la commande)\n");
+    printf("Historique   : !! (commande précédente), !n (commande n)\n");
+    printf("Commentaire  : # jusqu'à la fin de la ligne\n");
     return 0;
+}
+
+const char *command_name(size_t i)
+{
+    if (i < NB_BUILTINS)
+        return BUILTINS[i].name;
+    if (i < NB_BUILTINS + NB_ALIASES)
+        return ALIASES[i - NB_BUILTINS].alias;
+    return NULL;
 }
 
 int is_builtin(const char *name)

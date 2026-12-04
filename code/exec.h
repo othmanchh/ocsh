@@ -19,4 +19,17 @@
  */
 int run_pipeline(pipeline_t *pl, shell_t *sh);
 
+/*
+ * Analyse puis exécute une ligne complète, et met à jour sh->last_status.
+ * Une ligne vide ne change pas $?. Erreur de syntaxe : $? = 2.
+ */
+void run_line(const char *line, shell_t *sh);
+
+/*
+ * Substitution de commande $(cmdline) : exécute cmdline dans un fils
+ * (sous-shell) et retourne sa sortie standard, sans les '\n' finaux.
+ * Retourne une chaîne allouée (à libérer avec free), ou NULL si erreur.
+ */
+char *capture_output(const char *cmdline, const shell_t *sh);
+
 #endif
