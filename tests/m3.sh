@@ -70,7 +70,7 @@ check "-> en tête -> 2"               $'-> cat\n'                   "" 2
 check "-> en fin -> 2"                $'say a ->\n'                 "" 2
 check "-> -> -> 2"                    $'say a -> -> cat\n'          "" 2
 check "& seul -> 2"                   $'&\n'                        "" 2
-check "& au milieu -> 2"              $'say a & say b\n'            "" 2
+check "& & -> 2"                      $'sleep 0 & &\n'              "" 2
 check "le shell continue après erreur" $'-> x\nsay ok\n'            "ok" 0
 
 # ---------- arrière-plan ----------

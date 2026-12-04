@@ -43,6 +43,8 @@ check 'affectation NOM=valeur'          'Y=val'"$NL"'say $Y'             "val" 0
 check 'affectation visible des fils'    'Z=3'"$NL"'printenv Z'           "3" 0
 check 'export visible des fils'         'export W=4'"$NL"'printenv W'    "4" 0
 check 'affectation avec guillemets'     'V="a  b"'"$NL"'say "$V"'        "a  b" 0
+check 'affectation : valeur non découpée' 'L="a  b"'"$NL"'V=$L'"$NL"'say "$V"' "a  b" 0
+check 'affectation $(...) avec espaces' 'V=$(printf "  x  y")'"$NL"'say "[$V]"' "[  x  y]" 0
 check 'variable dans une redirection'   'F=out.txt'"$NL"'say hi > $F'"$NL"'show out.txt' "hi" 0
 check 'variable dans un pipe'           'X=abc'"$NL"'say $X -> tr a-z A-Z' "ABC" 0
 check 'valeur "->" : pas un pipe'       'P="->"'"$NL"'say a $P b'        "a -> b" 0

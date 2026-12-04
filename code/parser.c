@@ -13,7 +13,8 @@
  *   - $(cmd) et `cmd` : remplacés par la sortie de cmd ;
  *   - # en début de mot : commentaire jusqu'à la fin de la ligne ;
  *   - $VAR non entre guillemets : la valeur est redécoupée sur les blancs
- *     (comme bash) : avec L="a  b", « say $L » reçoit 2 arguments.
+ *     (comme bash) : avec L="a  b", « say $L » reçoit 2 arguments ;
+ *     sauf dans une affectation (X=$L garde « a  b » entier).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,6 +199,20 @@ static int add_value(lexer_t *lx, const char *value, int quoted)
 }
 
 /*
+ * Vrai si le mot en cours commence par « NOM= » et que c'est le premier mot
+ * d'une commande : c'est une affectation. Comme dans bash, la valeur n'est
+ * alors pas découpée : X=$(wc -l < f) garde les espaces de la sortie.
+ */
+static int in_assignment(const lexer_t *lx)
+{
+    const token_list_t *t = &lx->toks;
+    int first_word = (t->count == 0 || t->items[t->count - 1].type == TOK_PIPE);
+    const char *eq = (lx->len > 0) ? memchr(lx->word, '=', lx->len) : NULL;
+    return first_word && eq != NULL &&
+           is_valid_name(lx->word, (size_t)(eq - lx->word));
+}
+
+/*
  * « $... » ou « `...` » : calcule la valeur (expand.c) puis l'ajoute au
  * mot en cours.
  */
@@ -212,7 +227,7 @@ static int read_dollar(lexer_t *lx, const char **pp, int quoted)
         (*pp)++;
         return add_char(lx, '$');
     }
-    int ret = add_value(lx, value, quoted);
+    int ret = add_value(lx, value, quoted || in_assignment(lx));
     free(value);
     *pp += used;
     return ret;

@@ -28,12 +28,13 @@ static void strip_newline(char *line)
 
 /* Version sans readline : getline lit une ligne de n'importe quelle
  * longueur (le tampon est alloué et agrandi avec realloc). */
-static int read_with_getline(char **line, int interactive)
+static int read_with_getline(char **line, int interactive,
+                             const char *prompt)
 {
     size_t cap = 0;
     *line = NULL;
     if (interactive) {
-        fputs(PROMPT, stdout);
+        fputs(prompt, stdout);
         fflush(stdout); /* le prompt n'a pas de '\n' : forcer l'affichage */
     }
     if (getline(line, &cap, stdin) != -1) {
@@ -123,12 +124,12 @@ static char **ocsh_completion(const char *text, int start, int end)
     return NULL; /* NULL : readline complète avec les noms de fichiers */
 }
 
-static int read_with_readline(char **line)
+static int read_with_readline(char **line, const char *prompt)
 {
     /* Affiche le prompt et lit la ligne. Ctrl-C est géré à l'intérieur
      * de readline (on_signal_event) : readline ne rend la main qu'avec
      * une ligne validée par Entrée, ou NULL pour Ctrl-D. */
-    *line = readline(PROMPT);
+    *line = readline(prompt);
     if (*line == NULL)         /* Ctrl-D (readline passe déjà à la ligne) */
         return -1;
     return 1;
@@ -148,14 +149,14 @@ void input_init(int interactive)
 #endif
 }
 
-int input_read(char **line, int interactive)
+int input_read(char **line, int interactive, const char *prompt)
 {
     g_sigint_received = 0;
 #ifdef USE_READLINE
     if (interactive)
-        return read_with_readline(line);
+        return read_with_readline(line, prompt);
 #endif
-    return read_with_getline(line, interactive);
+    return read_with_getline(line, interactive, prompt);
 }
 
 void input_remember(const char *line)

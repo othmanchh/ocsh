@@ -1,0 +1,36 @@
+# demo.ocsh — exemple de script ocsh
+# Lancement :  ./code/ocsh examples/demo.ocsh
+
+say "=== Script de démonstration ocsh ==="
+osinfo
+
+# Variables et substitution de commande
+DOSSIER=$(path)
+say "Dossier courant : $DOSSIER"
+
+# Boucle for sur une liste de mots
+for fruit in pomme poire "fruit de la passion"; do
+    say "- $fruit"
+done
+
+# Boucle while avec un compteur (expr fait le calcul)
+N=1
+while test $N -le 3
+do
+    say "tour numéro $N"
+    N=$(expr $N + 1)
+done
+
+# Condition if / else sur le code de retour d'une commande
+if show /etc/hosts -> grep -q localhost; then
+    say "localhost est dans /etc/hosts"
+else
+    say "localhost absent de /etc/hosts"
+fi
+
+# Pipe et redirection dans un fichier temporaire
+say "ligne 1" > /tmp/ocsh_demo.txt
+say "ligne 2" >> /tmp/ocsh_demo.txt
+NB=$(show /tmp/ocsh_demo.txt -> wc -l)
+say Le fichier contient $NB lignes   # sans "..." : espaces de wc retirés
+del /tmp/ocsh_demo.txt

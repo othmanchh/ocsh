@@ -17,7 +17,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 | 3 | Pipes `->`, arrière-plan `&`, SIGINT/SIGCHLD | fait |
 | 4 | Variables et expansion | fait |
 | 5 | `$(...)`, `.ocshrc`, historique, complétion | fait |
-| 6 | Mode script (if/for/while), jobs | à faire |
+| 6 | Mode script (if/for/while), jobs | script : fait ; jobs : à faire |
 
 ## Prérequis
 
@@ -35,6 +35,7 @@ appels système `fork`, `execvp`, `waitpid` (puis `pipe`, `dup2`, `open`,
 cd code
 make          # produit ./ocsh
 ./ocsh        # lance le shell interactif (Ctrl-D pour quitter)
+./ocsh ../examples/demo.ocsh   # exécute un script
 make test     # lance les tests de tests/
 make debug    # version avec AddressSanitizer / UBSan
 make READLINE=0   # forcer la version sans readline
@@ -46,6 +47,7 @@ make clean
 ```
 code/      sources C + Makefile
 tests/     scripts de test mN.sh (un par jalon) + tty_test.py (clavier)
+examples/  exemple de script (demo.ocsh)
 docs/      documentation
 ```
 
@@ -127,6 +129,8 @@ ocsh> show f.txt -> wc -l > out.txt
 - Toutes les variables sont des variables d'environnement : elles sont
   transmises aux commandes lancées.
 - Une variable non définie vaut la chaîne vide.
+- Dans une affectation, la valeur n'est pas découpée :
+  `X=$(show f -> wc -l)` garde la sortie entière.
 - Un `$` qui n'est suivi ni d'un nom, ni de `{`, `?`, `!`, `$` reste un `$`.
 
 ### Guillemets et antislash
@@ -192,13 +196,67 @@ say Bienvenue dans ocsh
 Un `#` en début de mot commence un commentaire jusqu'à la fin de la ligne
 (`say a # b` affiche `a` ; `say a#b` affiche `a#b`).
 
+## Mode script
+
+```
+./ocsh fichier.ocsh
+```
+
+exécute le fichier ligne par ligne, sans prompt ni historique, puis quitte
+avec le code de la dernière commande (ou celui de `quit`). `~/.ocshrc` n'est
+pas lu en mode script. Un script peut commencer par `#!/chemin/vers/ocsh`
+et être rendu exécutable (`chmod +x`). La même syntaxe marche aussi au
+clavier : tant qu'un bloc n'est pas fermé, ocsh affiche le prompt `> `.
+
+### Syntaxe
+
+| syntaxe | effet |
+|---------|-------|
+| `cmd1 ; cmd2` | exécute `cmd1` puis `cmd2` |
+| `cmd1 & cmd2` | lance `cmd1` en arrière-plan puis exécute `cmd2` |
+| `if COND; then LISTE; fi` | exécute LISTE si COND réussit (code 0) |
+| `if COND; then L1; else L2; fi` | L1 si COND réussit, sinon L2 |
+| `while COND; do LISTE; done` | répète LISTE tant que COND réussit |
+| `for VAR in MOTS...; do LISTE; done` | exécute LISTE pour chaque mot |
+
+- `COND` est une **commande** (ou une pipeline) : elle est vraie si son
+  code de retour vaut 0. On utilise en général `test` :
+  `test $N -lt 3`, `test -f fichier`, `test "$X" = oui`.
+- Les mots-clés (`then`, `do`, `else`, `fi`, `done`) sont reconnus en
+  début de ligne ou après un `;`. Les blocs peuvent s'écrire sur une
+  ligne ou sur plusieurs, et s'imbriquer.
+- Les `MOTS` du `for` sont développés comme des arguments : `$VAR`,
+  `$(cmd)` et guillemets sont acceptés.
+- Ctrl-C ou `quit` arrêtent une boucle.
+
+Exemple (`examples/demo.ocsh`) :
+
+```
+for fruit in pomme poire "fruit de la passion"; do
+    say "- $fruit"
+done
+
+N=1
+while test $N -le 3
+do
+    say "tour numéro $N"
+    N=$(expr $N + 1)
+done
+
+if show /etc/hosts -> grep -q localhost; then
+    say "localhost est dans /etc/hosts"
+else
+    say "localhost absent"
+fi
+```
+
 ## Codes de retour
 
 | Code | Signification |
 |------|---------------|
 | 0–255 | code passé à `exit()` par la commande |
 | 1 | échec d'une redirection (fichier absent, protégé...) |
-| 2 | erreur de syntaxe (ex. `say >`) ou commande vide (`> f`) |
+| 2 | erreur de syntaxe (ex. `say >`, `fi` sans `if`) ou commande vide (`> f`) |
 | 126 | commande trouvée mais non exécutable |
 | 127 | commande introuvable |
 | 128+N | commande tuée par le signal N |
@@ -209,10 +267,16 @@ Un `#` en début de mot commence un commentaire jusqu'à la fin de la ligne
   dernière compte : `a` n'est pas créé (bash, lui, crée `a` vide).
 - Une redirection sans commande (`> f`) est refusée (code 2) ; bash, lui,
   crée ou vide le fichier.
+- Pas de `elif`, `break`, `continue`, `&&`, `||`, `case`, ni de fonctions.
+- Pas de paramètres de script (`$1`, `$#`) : passer les valeurs par des
+  variables d'environnement (`N=3 ./ocsh script` n'est pas géré non plus,
+  utiliser `export N=3` avant).
+- Les mots-clés doivent être des mots entiers en début d'instruction
+  (`fi` ou `done` seuls) : `done > f` n'est pas géré.
 - Pas de variables locales au shell : `X=1` modifie l'environnement
   (donc aussi celui des commandes lancées ensuite).
 - `NOM=valeur commande` (variable pour une seule commande) n'est pas géré.
-- Pas de `~`, ni de jokers (`*`, `?`), ni de `$1`... (paramètres de script).
+- Pas de `~`, ni de jokers (`*`, `?`).
 - Le code de retour d'une substitution `$(...)` n'est pas reporté dans `$?`.
 - Pas de complétion des commandes du `PATH` (seulement celles de ocsh).
 - Pas encore de message quand une tâche en `&` se termine (prévu avec

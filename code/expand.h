@@ -33,6 +33,12 @@ int expand_dollar(const char *p, const shell_t *sh, char **value);
  */
 int expand_backquote(const char *p, const shell_t *sh, char **value);
 
+/*
+ * p pointe juste après un « $( ». Renvoie la position de la « ) » qui le
+ * ferme (parenthèses imbriquées comptées, guillemets ignorés), ou NULL.
+ */
+const char *find_closing_paren(const char *p);
+
 /* Vrai si les len premiers caractères de s forment un nom de variable
  * valide : lettres, chiffres, '_', sans chiffre au début. */
 int is_valid_name(const char *s, size_t len);

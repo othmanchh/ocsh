@@ -34,7 +34,7 @@ LDLIBS += $(RL_LIBS) -lreadline
 endif
 
 SRCS = main.c parser.c exec.c builtins.c signals.c expand.c history.c \
-       input.c script.c
+       input.c script.c control.c
 OBJS = $(SRCS:.c=.o)
 BIN  = ocsh
 
@@ -45,15 +45,16 @@ $(BIN): $(OBJS)
 
 # Dépendances vers les en-têtes : si un .h change, on recompile.
 HDR_SHELL = shell.h history.h
-main.o:     main.c exec.h parser.h input.h script.h signals.h $(HDR_SHELL)
+main.o:     main.c input.h script.h signals.h $(HDR_SHELL)
 parser.o:   parser.c parser.h expand.h $(HDR_SHELL)
-exec.o:     exec.c exec.h parser.h builtins.h signals.h $(HDR_SHELL)
+exec.o:     exec.c exec.h parser.h builtins.h script.h signals.h $(HDR_SHELL)
 builtins.o: builtins.c builtins.h parser.h expand.h $(HDR_SHELL)
 signals.o:  signals.c signals.h
 expand.o:   expand.c expand.h exec.h parser.h $(HDR_SHELL)
 history.o:  history.c history.h
 input.o:    input.c input.h signals.h builtins.h parser.h $(HDR_SHELL)
-script.o:   script.c script.h exec.h parser.h $(HDR_SHELL)
+script.o:   script.c script.h control.h expand.h signals.h $(HDR_SHELL)
+control.o:  control.c control.h exec.h expand.h parser.h signals.h $(HDR_SHELL)
 
 debug: CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer
 debug: LDFLAGS += -fsanitize=address,undefined

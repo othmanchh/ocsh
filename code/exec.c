@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include "exec.h"
 #include "builtins.h"
+#include "script.h"
 #include "signals.h"
 
 /* ------------------------------------------------------------------ */
@@ -416,7 +417,7 @@ static void capture_child(const char *cmdline, const shell_t *sh, int fds[2],
     close(fds[1]);                     /* reste accessible via le fd 1 */
 
     shell_t sub = *sh;                 /* copie de l'état : un sous-shell */
-    run_line(cmdline, &sub);
+    run_commands(cmdline, &sub);       /* accepte « ; », if, for, while */
     fflush(stdout);                    /* _exit ne vide pas les tampons */
     _exit(sub.last_status);
 }

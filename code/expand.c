@@ -90,7 +90,7 @@ static int expand_braces(const char *p, char **value)
  * Cherche la « ) » qui ferme le « $( » : on compte les parenthèses pour
  * accepter $(say $(path)), et on ignore celles entre guillemets.
  */
-static const char *find_closing_paren(const char *p)
+const char *find_closing_paren(const char *p)
 {
     int depth = 1;
     char quote = 0;

@@ -264,6 +264,10 @@ static int bi_info(const command_t *cmd, shell_t *sh)
     printf("Substitution : $(commande) ou `commande` (sortie de la commande)\n");
     printf("Historique   : !! (commande précédente), !n (commande n)\n");
     printf("Commentaire  : # jusqu'à la fin de la ligne\n");
+    printf("Séparateurs  : cmd1 ; cmd2   et   cmd1 & cmd2\n");
+    printf("Conditions   : if cmd; then ...; else ...; fi\n");
+    printf("Boucles      : while cmd; do ...; done   for x in mots; do ...; done\n");
+    printf("Script       : ocsh fichier.ocsh\n");
     return 0;
 }
 

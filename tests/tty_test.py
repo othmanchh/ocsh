@@ -134,6 +134,28 @@ check("Ctrl-C pendant sleep 100 : sleep tué, $? = 130",
       printed("130", out) and time.time() - start_t < 3, out)
 
 read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"for x in a b\n")       # bloc sur plusieurs lignes : « > »
+out = read_until(fd, "> ", 2)
+type_keys(fd, b"do say [$x]\n")
+type_keys(fd, b"done\n")
+out += read_until(fd, "[b]\r\n", 2)
+check("bloc sur plusieurs lignes : prompt « > » puis exécution",
+      re.search(r"(\n|\x1b\[\?2004h)> do", out) is not None
+      and printed("[a]", out)
+      and printed("[b]", out), out)
+
+read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"while true; do sleep 1; done\n")   # Ctrl-C arrête la boucle
+pump(fd, 0.5)
+start_t = time.time()
+type_keys(fd, b"\x03")
+out = read_until(fd, "ocsh> ", 3)
+check("Ctrl-C arrête une boucle while infinie",
+      "ocsh> " in out and time.time() - start_t < 3, out)
+type_keys(fd, b"say fin\n")
+read_until(fd, "fin\r\n", 2)
+
+read_until(fd, "ocsh> ", 1)
 code = finish(pid, fd)
 check("Ctrl-D quitte (code de la dernière commande : 0)", code == 0)
 
