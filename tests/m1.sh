@@ -13,7 +13,7 @@ fail=0
 # check <description> <entrée envoyée à ocsh> <stdout attendu> <code attendu>
 check() {
     local out code
-    out="$(printf '%s' "$2" | "$OCSH" 2>"$TMP/err")"
+    out="$(printf '%s' "$2" | timeout 10 "$OCSH" 2>"$TMP/err")"
     code=$?
     if [ "$out" = "$3" ] && [ "$code" -eq "$4" ]; then
         echo "OK   $1"
