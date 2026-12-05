@@ -1,6 +1,11 @@
 # ocsh — un mini-shell en C
 
-Projet 3 du cours Systèmes d'Exploitation (UIR/ESIN).
+Projet 3 du cours Systèmes d'Exploitation (UIR/ESIN) — Pr. Ilias Tougui.
+
+**Auteurs :** Othman Chham, Hicham El Omari et Rayan El Achejai.
+
+**Livrables :** le code (`code/`), le rapport (`rapport.pdf`), ce README et la
+vidéo de démonstration (`demo.mp4`).
 
 `ocsh` est un petit shell écrit en C99/POSIX. Il appelle directement les
 appels système du noyau : `fork`, `execvp`, `waitpid`, `pipe`, `dup2`,
@@ -35,12 +40,15 @@ et `while`.
 ## Compilation et exécution
 
 ```sh
-cd code
+git clone https://github.com/othmanchh/ocsh.git
+cd ocsh/code
 make          # produit ./ocsh
-./ocsh        # lance le shell interactif (Ctrl-D pour quitter)
+make run      # compile si besoin puis lance le shell
+./ocsh        # lance le shell interactif (Ctrl-D ou quit pour quitter)
 ./ocsh ../examples/demo.ocsh   # exécute un script
 make test     # lance les tests de tests/
 make debug    # version avec AddressSanitizer / UBSan
+              # (puis « make clean && make » pour revenir à la version normale)
 make READLINE=0   # forcer la version sans readline
 make clean
 ```
@@ -52,8 +60,9 @@ code/      sources C + Makefile
 tests/     m1.sh ... m6.sh (un par jalon), tty_test.py (touches clavier
            dans un vrai terminal), valgrind.sh (mémoire, Linux)
 examples/  exemple de script (demo.ocsh)
-docs/      source du rapport (report.html)
-report.pdf rapport du projet
+docs/      source du rapport (rapport.html)
+rapport.pdf  rapport du projet
+demo.mp4     vidéo de démonstration
 ```
 
 ### Les modules (`code/`)
@@ -143,8 +152,9 @@ ocsh> show f.txt -> wc -l > out.txt
 - Les tâches terminées sont récupérées par le handler de `SIGCHLD`
   (`waitpid(-1, …, WNOHANG)` en boucle) : aucun zombie.
 - Ctrl-C tue la commande au premier plan (code 130) mais pas le shell.
-  Au prompt, il réaffiche simplement le prompt. Les tâches en `&` ignorent
-  Ctrl-C. Ctrl-\ (SIGQUIT) est ignoré par le shell.
+  Au prompt, il réaffiche simplement le prompt. Ctrl-C n'atteint pas les
+  tâches en `&` ; une tâche remise au premier plan avec `fg` peut, elle,
+  être tuée par Ctrl-C. Ctrl-\ (SIGQUIT) est ignoré par le shell.
 
 ### Variables
 
@@ -283,6 +293,9 @@ fi
 
 ## Démonstration
 
+Vidéo de démonstration : `demo.mp4`. Pour refaire la démonstration :
+`cd code && make run`, puis taper :
+
 ```
 ocsh> list
 notes.txt  rapport.pdf
@@ -309,7 +322,7 @@ Systèmes d'Exploitation -- UIR/ESIN
 
 ```sh
 cd code
-make test                    # tous les tests (≈ 320), avec ou sans readline
+make test                    # tous les tests (329), avec ou sans readline
 make debug && make test      # mêmes tests sous AddressSanitizer / UBSan
 bash ../tests/valgrind.sh    # Linux : fuites mémoire avec valgrind
 ```
@@ -342,7 +355,15 @@ bash ../tests/valgrind.sh    # Linux : fuites mémoire avec valgrind
   dernière compte : `a` n'est pas créé (bash, lui, crée `a` vide).
 - Une redirection sans commande (`> f`) est refusée (code 2) ; bash, lui,
   crée ou vide le fichier.
-- Pas de `elif`, `break`, `continue`, `&&`, `||`, `case`, ni de fonctions.
+- Pas de `elif`, `break`, `continue`, `case`, ni de fonctions.
+- `&&`, `||` et le pipe `|` de bash ne sont pas gérés : ocsh les refuse
+  avec une erreur de syntaxe (code 2). Le pipe d'ocsh s'écrit `->` ; à la
+  place de `a && b`, écrire `if a; then b; fi`.
+- Seules les redirections de l'entrée et de la sortie standard sont gérées
+  (`<`, `>`, `>>`). `2>` (sortie d'erreur) n'est pas géré : dans
+  `ls x 2> f`, `2` est un argument de `ls`.
+- Pas de calcul arithmétique `$((...))` : utiliser `expr`
+  (`N=$(expr $N + 1)`).
 - Pas de paramètres de script (`$1`, `$#`) : passer les valeurs par
   l'environnement, par exemple depuis bash : `N=3 ./ocsh script.ocsh`,
   puis `$N` dans le script.

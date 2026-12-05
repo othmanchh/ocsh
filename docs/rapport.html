@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>ocsh — Rapport du projet 3</title>
+<!--
+  Source du rapport. Pour régénérer rapport.pdf (depuis la racine du dépôt) :
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless \
+      --no-pdf-header-footer --print-to-pdf=rapport.pdf docs/rapport.html
+  (sous Linux : google-chrome ou chromium avec les mêmes options)
+-->
+<style>
+  @page { size: A4; margin: 13mm 14mm 13mm 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+         font-size: 9.3pt; line-height: 1.34; color: #1a1a1a; margin: 0; }
+  h1 { font-size: 17pt; margin: 0 0 1mm 0; letter-spacing: -0.2px; }
+  .sub { color: #555; font-size: 9.3pt; margin-bottom: 3mm; }
+  h2 { font-size: 11.3pt; margin: 3.8mm 0 1.3mm 0; padding-bottom: 0.7mm;
+       border-bottom: 1.2px solid #2f5f8a; color: #1d3d5c; break-after: avoid; }
+  h3 { font-size: 9.8pt; margin: 2.2mm 0 0.8mm 0; color: #1d3d5c; break-after: avoid; }
+  p { margin: 0 0 1.4mm 0; text-align: justify; hyphens: manual; }
+  ul { margin: 0 0 1.4mm 0; padding-left: 4.5mm; }
+  li { margin-bottom: 0.5mm; text-align: justify; }
+  code { font-family: Menlo, "DejaVu Sans Mono", Consolas, monospace;
+         font-size: 8.1pt; background: #f1f3f5; padding: 0 2px; border-radius: 2px; }
+  table { border-collapse: collapse; width: 100%; margin: 0.8mm 0 1.6mm 0; font-size: 8.5pt; }
+  th, td { border: 0.6px solid #c4ccd4; padding: 0.8mm 1.4mm; vertical-align: top; text-align: left; }
+  th { background: #e8eef4; }
+  table.fn { font-size: 7.9pt; line-height: 1.27; }
+  table.fn td:first-child { white-space: nowrap; }
+  table.fn code { font-size: 7.5pt; }
+  table.fn tr.grp td { background: #f3f6f9; font-weight: bold; color: #1d3d5c; }
+  table.fn tr { break-inside: avoid; }
+  table.fn tr.grp { break-after: avoid; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+  .box { border-left: 2.5px solid #2f5f8a; background: #f6f8fa; padding: 1.3mm 2.5mm;
+         margin: 1.2mm 0 1.6mm 0; }
+  .fig { text-align: center; margin: 0.5mm 0 1.5mm 0; }
+  .fig svg { width: 100%; max-width: 160mm; height: auto; }
+  .cap { font-size: 8.1pt; color: #555; text-align: center; margin-top: 0.3mm; }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .avoid { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<h1>ocsh — un mini-shell UNIX en C</h1>
+<div class="sub">Projet 3 · Systèmes d'Exploitation · UIR / ESIN · Pr. Ilias Tougui<br>
+Réalisé par : <b>Othman Chham</b>, <b>Hicham El Omari</b> et <b>Rayan El Achejai</b></div>
+
+<h2>1. Introduction</h2>
+<p>Un shell est le programme qui lit les commandes de l'utilisateur et les fait exécuter par le
+noyau. Le but du projet est d'écrire le nôtre, <code>ocsh</code>, en utilisant <em>directement</em> les
+appels système (<code>fork</code>, <code>execvp</code>, <code>waitpid</code>, <code>pipe</code>, <code>dup2</code>,
+<code>open</code>, <code>close</code>, <code>chdir</code>, <code>kill</code>, <code>sigaction</code>), sans
+<code>system()</code> ni <code>popen()</code>. Le shell final (C99/POSIX, environ 3&nbsp;500 lignes commentées
+en français, 11 modules) propose : une boucle interactive avec historique et complétion ; des
+commandes internes (<code>go</code>, <code>path</code>, <code>say</code>, <code>quit</code>, <code>export</code>,
+<code>past</code>, <code>info</code>, <code>osinfo</code>, <code>jobs</code>, <code>fg</code>, <code>bg</code>) ; des alias
+(<code>list</code>, <code>show</code>, <code>copy</code>…) ; les redirections <code>&gt;</code>, <code>&gt;&gt;</code>,
+<code>&lt;</code> ; les pipes <code>-&gt;</code> ; l'arrière-plan <code>&amp;</code> et le contrôle des tâches
+(Ctrl-Z, <code>fg</code>, <code>bg</code>) ; les variables (<code>$VAR</code>, <code>${VAR}</code>, <code>$?</code>,
+<code>$!</code>) et les guillemets ; la substitution <code>$(…)</code> ; le fichier <code>.ocshrc</code> ; et un
+mode script avec <code>if</code>, <code>while</code> et <code>for</code>.</p>
+
+<h2>2. Approche</h2>
+<p><strong>Six jalons incrémentaux.</strong> Chaque jalon ajoute une couche, avec son script de tests et
+un commit : (1) boucle lecture → découpage → <code>fork</code>/<code>execvp</code>/<code>waitpid</code> ; (2) builtins,
+alias, redirections ; (3) pipes, <code>&amp;</code>, signaux ; (4) variables ; (5) substitution,
+<code>.ocshrc</code>, historique, complétion ; (6) mode script, puis contrôle des tâches. Avant de passer au
+jalon suivant, tous les anciens tests devaient encore réussir.</p>
+<p><strong>Architecture.</strong> Une ligne traverse toujours les modules dans le même ordre :</p>
+<div class="box"><code>input.c</code> (lecture) → <code>script.c</code> (découpe sur <code>;</code> et <code>&amp;</code>, blocs) →
+<code>control.c</code> (<code>if</code>/<code>while</code>/<code>for</code>) → <code>parser.c</code> + <code>expand.c</code> (mots,
+opérateurs, <code>$</code>) → <code>exec.c</code> (builtin dans le shell, ou <code>fork</code> + <code>execvp</code>) →
+<code>jobs.c</code> (attente, tâches) ; <code>signals.c</code> contient les handlers.</div>
+<p>L'état du shell (<code>$?</code>, <code>$!</code>, historique, tâches) est rangé dans une structure
+<code>shell_t</code> passée par pointeur. Les seules variables globales sont celles des handlers de signaux
+(<code>signals.c</code>) : le drapeau <code>g_sigint_received</code> (<code>volatile sig_atomic_t</code>) et la petite liste
+des fils récupérés par le handler de SIGCHLD. Une ligne est découpée caractère par caractère, et les
+<code>$</code> sont remplacés <em>pendant</em> ce découpage : ainsi <code>say "a -&gt; b"</code> (du texte),
+<code>say a -&gt; b</code> (un pipe) et <code>P="-&gt;"; say $P</code> (du texte, comme dans bash) sont distingués.</p>
+
+<div class="fig avoid">
+<svg viewBox="0 0 640 150" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif" font-size="11">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f5f8a"/></marker></defs>
+  <rect x="200" y="6" width="240" height="34" rx="5" fill="#e8eef4" stroke="#2f5f8a"/>
+  <text x="320" y="21" text-anchor="middle" font-weight="bold">ocsh (père)</text>
+  <text x="320" y="34" text-anchor="middle" font-size="9.5">pipe(fds) · fork ×2 · close ×2 · waitpid ×2</text>
+  <rect x="40" y="88" width="200" height="50" rx="5" fill="#fff" stroke="#2f5f8a"/>
+  <text x="140" y="104" text-anchor="middle" font-weight="bold">fils 1 : show f.txt</text>
+  <text x="140" y="118" text-anchor="middle" font-size="9.5">dup2(fds[1], 1) · close(fds[0])</text>
+  <text x="140" y="131" text-anchor="middle" font-size="9.5">execvp("cat")</text>
+  <rect x="400" y="88" width="200" height="50" rx="5" fill="#fff" stroke="#2f5f8a"/>
+  <text x="500" y="104" text-anchor="middle" font-weight="bold">fils 2 : wc -l</text>
+  <text x="500" y="118" text-anchor="middle" font-size="9.5">dup2(fds[0], 0) · close(fds[1])</text>
+  <text x="500" y="131" text-anchor="middle" font-size="9.5">execvp("wc")</text>
+  <line x1="290" y1="40" x2="150" y2="86" stroke="#2f5f8a" stroke-width="1.3" marker-end="url(#a)"/>
+  <text x="200" y="58" text-anchor="middle" font-size="9.5" fill="#2f5f8a">fork</text>
+  <line x1="350" y1="40" x2="490" y2="86" stroke="#2f5f8a" stroke-width="1.3" marker-end="url(#a)"/>
+  <text x="440" y="58" text-anchor="middle" font-size="9.5" fill="#2f5f8a">fork</text>
+  <rect x="268" y="102" width="104" height="22" rx="3" fill="#f6f8fa" stroke="#8aa1b8" stroke-dasharray="3,2"/>
+  <text x="320" y="117" text-anchor="middle" font-size="9.5">tube (noyau)</text>
+  <line x1="240" y1="113" x2="266" y2="113" stroke="#2f5f8a" stroke-width="1.3" marker-end="url(#a)"/>
+  <line x1="372" y1="113" x2="398" y2="113" stroke="#2f5f8a" stroke-width="1.3" marker-end="url(#a)"/>
+</svg>
+<div class="cap">Figure 1 — <code>show f.txt -&gt; wc -l</code> : le tube est un tampon du noyau ; chaque processus
+ferme les extrémités qu'il n'utilise pas.</div>
+</div>
+
+<p><strong>Tests.</strong> Chaque jalon a un script <code>tests/mN.sh</code> qui envoie des commandes à ocsh (sous
+<code>timeout</code>, pour détecter un blocage) et compare la sortie et le code de retour attendus. Les touches
+(Tab, flèches, Ctrl-C, Ctrl-Z, Ctrl-D) n'ont de sens que dans un terminal : <code>tests/tty_test.py</code>
+lance ocsh dans un <em>pseudo-terminal</em> et « tape » ces touches. <code>make debug</code> recompile avec
+AddressSanitizer et UBSan.</p>
+
+<h2>3. Difficultés rencontrées</h2>
+<ul>
+<li><strong>Tubes jamais fermés.</strong> Un lecteur (<code>wc</code>) ne reçoit la fin de fichier que quand
+<em>plus aucun</em> processus n'a l'extrémité d'écriture ouverte. Si le shell garde sa copie de
+<code>fds[1]</code>, <code>wc</code> attend indéfiniment. Le père ferme donc chaque extrémité juste après le
+<code>fork</code>.</li>
+<li><strong>Course entre SIGCHLD et <code>waitpid</code>.</strong> Le handler de SIGCHLD
+(<code>waitpid(-1, …, WNOHANG)</code>) pouvait récupérer la commande au premier plan avant
+<code>waitpid(pid)</code>, et son code était perdu (ECHILD). SIGCHLD est donc bloqué avec
+<code>sigprocmask</code> pendant le lancement et l'attente ; le noyau garde le signal en attente.</li>
+<li><strong>Interblocage de <code>$(…)</code>.</strong> Si le père attend le fils avant de lire, une sortie plus
+grosse que le tube bloque le fils dans <code>write</code> et le père dans <code>waitpid</code>. Il faut lire
+jusqu'à EOF <em>puis</em> attendre (testé avec 50&nbsp;000 lignes).</li>
+<li><strong>Ctrl-C avec readline.</strong> Sans <code>SA_RESTART</code>, Ctrl-C interrompt <code>read()</code>, mais
+readline ne rendait la main qu'à la touche suivante. Le prompt est maintenant réaffiché dans le
+« hook » de readline, qui s'exécute hors du handler.</li>
+<li><strong>Ctrl-C sur une tâche relancée par <code>fg</code>.</strong> Une tâche lancée avec <code>&amp;</code> ignorait
+SIGINT pour toute sa vie : après <code>fg</code>, Ctrl-C n'avait aucun effet. Elle n'ignore désormais SIGINT
+que sans contrôle des tâches ; avec, son propre groupe de processus la protège déjà de Ctrl-C.</li>
+<li><strong>Héritage de descripteurs.</strong> Les commandes lancées depuis <code>.ocshrc</code> héritaient du
+fichier ouvert : correction avec <code>open(…, O_CLOEXEC)</code>. Une contre-épreuve (retirer le drapeau
+doit faire échouer le test) a montré qu'un premier test ne détectait rien.</li>
+<li><strong>Contrôle des tâches.</strong> Après <code>fork</code>, l'ordre d'exécution du père et du fils est
+inconnu : <code>setpgid</code> est appelé dans les deux. Le shell ignore SIGTTOU, sinon <code>tcsetpgrp</code>
+le stopperait. Le handler de SIGCHLD ne fait que <em>noter</em> les fils terminés ; la table des tâches,
+qui utilise <code>malloc</code>, est mise à jour hors du handler.</li>
+</ul>
+
+<h2>4. Explication du code</h2>
+<p>Pour chaque fonction clé : son rôle, ses paramètres et sa valeur de retour, les appels système
+utilisés, et qui l'appelle.</p>
+<table class="fn">
+<thead><tr><th>Fonction (fichier)</th><th>Rôle</th><th>Paramètres → retour</th><th>Appels système</th><th>Appelée par</th></tr></thead>
+<tr class="grp"><td colspan="5">Boucle principale et lecture</td></tr>
+<tr><td><code>main</code> (main.c)</td><td>Prépare <code>shell_t</code>, les signaux et le contrôle des tâches ; mode script (<code>run_file</code>) ou boucle <code>repl</code>.</td><td><code>argc, argv</code> → code de la dernière commande (127 : script absent)</td><td><code>isatty</code></td><td>le système</td></tr>
+<tr><td><code>repl</code> (main.c)</td><td>À chaque tour : signale les tâches finies, lit une ligne (prompt <code>ocsh&gt;</code> ou <code>&gt;</code>), rappel <code>!!</code>, historique, puis <code>script_feed</code>.</td><td><code>sh, interactive</code> → —</td><td>—</td><td><code>main</code></td></tr>
+<tr><td><code>input_read</code> (input.c)</td><td>Lit une ligne de longueur quelconque (readline ou <code>getline</code>).</td><td>→ 1 ligne, 0 Ctrl-C, −1 Ctrl-D</td><td><code>read</code> (libc)</td><td><code>repl</code></td></tr>
+<tr class="grp"><td colspan="5">Découpage et expansion</td></tr>
+<tr><td><code>script_feed</code> (script.c)</td><td>Coupe sur <code>;</code> et <code>&amp;</code> (hors guillemets et <code>$(…)</code>), refuse <code>&amp;&amp;</code>, <code>||</code>, <code>|</code>, compte les blocs ; blocs fermés → <code>control_run</code>.</td><td><code>sc, line, sh</code> → —</td><td>—</td><td><code>repl</code>, <code>run_file</code></td></tr>
+<tr><td><code>control_run</code> (control.c)</td><td>Construit l'arbre <code>if</code>/<code>while</code>/<code>for</code> puis l'exécute ; une condition est vraie si son code vaut 0.</td><td>instructions → — (<code>$?</code> = 2 si erreur)</td><td>—</td><td><code>script_feed</code></td></tr>
+<tr><td><code>run_line</code> (exec.c)</td><td>Analyse puis exécute une commande ; met à jour <code>$?</code>.</td><td><code>line, sh</code> → —</td><td>—</td><td><code>exec_list</code></td></tr>
+<tr><td><code>parse_line</code> (parser.c)</td><td><code>tokenize</code> (blancs, opérateurs <code>-&gt; &lt; &gt; &gt;&gt; &amp;</code>, guillemets, <code>$</code>) puis <code>build_pipeline</code> : remplit <code>pipeline_t</code> (<code>argv</code> terminé par NULL, redirections, <code>&amp;</code>).</td><td>→ <code>PARSE_OK</code> / erreur</td><td>—</td><td><code>run_line</code>, <code>exec_for</code></td></tr>
+<tr><td><code>expand_dollar</code> (expand.c)</td><td>Valeur de <code>$VAR</code>, <code>${VAR}</code>, <code>$?</code>, <code>$!</code>, <code>$$</code> ; <code>$(…)</code> → <code>capture_output</code>.</td><td><code>p, sh, &amp;value</code> → nb de caractères lus</td><td><code>getpid</code></td><td><code>read_dollar</code></td></tr>
+<tr class="grp"><td colspan="5">Exécution : fork, exec, redirections, tubes</td></tr>
+<tr><td><code>run_pipeline</code> (exec.c)</td><td>Affectation <code>NOM=valeur</code>, alias ; builtin seul au premier plan → dans le shell ; sinon <code>run_forked</code>.</td><td><code>pl, sh</code> → code de la dernière commande</td><td>—</td><td><code>run_line</code></td></tr>
+<tr><td><code>run_builtin_redirected</code> (exec.c)</td><td>Builtin redirigé (<code>say hi &gt; f</code>) : sauve stdin/stdout, redirige, exécute, restaure.</td><td><code>cmd, sh</code> → code</td><td><code>dup</code>, <code>dup2</code>, <code>close</code></td><td><code>run_pipeline</code></td></tr>
+<tr><td><code>redirect_fd</code> (exec.c)</td><td>Ouvre un fichier et le branche sur 0 ou 1.</td><td><code>path, flags, fd</code> → 0 / −1</td><td><code>open</code>, <code>dup2</code>, <code>close</code></td><td><code>apply_redirections</code></td></tr>
+<tr><td><code>run_forked</code> (exec.c)</td><td>Bloque SIGCHLD, lance les fils, crée la tâche ; <code>&amp;</code> → affiche <code>[n] PID</code>, sinon attend.</td><td><code>pl, sh</code> → code</td><td><code>sigprocmask</code></td><td><code>run_pipeline</code></td></tr>
+<tr><td><code>launch_stages</code> (exec.c)</td><td>Pour chaque commande : <code>pipe</code> + <code>fork</code> ; le père ferme <code>in_fd</code> et <code>fds[1]</code>, garde <code>fds[0]</code>.</td><td>→ nombre de fils créés</td><td><code>pipe</code>, <code>fork</code>, <code>setpgid</code>, <code>close</code></td><td><code>run_forked</code></td></tr>
+<tr><td><code>child_process</code> (exec.c)</td><td>Dans le fils : groupe et terminal, signaux par défaut, tubes, puis fichiers (prioritaires), puis builtin ou <code>exec_or_die</code>.</td><td>→ ne revient jamais</td><td><code>setpgid</code>, <code>tcsetpgrp</code>, <code>dup2</code>, <code>close</code></td><td><code>launch_stages</code></td></tr>
+<tr><td><code>exec_or_die</code> (exec.c)</td><td>Remplace l'image du fils par le programme ; échec : <code>ENOENT</code> → 127, sinon 126.</td><td><code>cmd</code> → ne revient jamais</td><td><code>execvp</code>, <code>_exit</code></td><td><code>child_process</code></td></tr>
+<tr><td><code>capture_output</code> (exec.c)</td><td><code>$(…)</code> : un sous-shell écrit dans un tube ; le père lit <em>jusqu'à EOF puis</em> attend.</td><td><code>cmdline, sh</code> → chaîne allouée</td><td><code>pipe</code>, <code>fork</code>, <code>dup2</code>, <code>read</code>, <code>waitpid</code></td><td><code>substitute</code></td></tr>
+<tr class="grp"><td colspan="5">Signaux et contrôle des tâches</td></tr>
+<tr><td><code>setup_shell_signals</code> (signals.c)</td><td>SIGINT sans <code>SA_RESTART</code>, SIGCHLD avec ; SIGQUIT ignoré ; en interactif, SIGTSTP/SIGTTIN/SIGTTOU ignorés.</td><td><code>interactive</code> → 0 / −1</td><td><code>sigaction</code></td><td><code>main</code></td></tr>
+<tr><td><code>on_sigint</code> (signals.c)</td><td>Handler : met seulement <code>g_sigint_received</code> à 1.</td><td><code>sig</code> → —</td><td>—</td><td>le noyau</td></tr>
+<tr><td><code>on_sigchld</code> (signals.c)</td><td>Handler : <code>waitpid(-1, WNOHANG|WUNTRACED)</code> en boucle (aucun zombie) ; note (PID, statut).</td><td><code>sig</code> → —</td><td><code>waitpid</code></td><td>le noyau</td></tr>
+<tr><td><code>reset_child_signals</code> (signals.c)</td><td>Dans le fils avant <code>exec</code> : signaux par défaut (SIGINT ignoré seulement pour une tâche <code>&amp;</code> sans contrôle des tâches), masque vidé.</td><td><code>background</code> → —</td><td><code>sigaction</code>, <code>sigprocmask</code></td><td><code>child_process</code></td></tr>
+<tr><td><code>job_wait_fg</code> (jobs.c)</td><td>Donne le terminal à la tâche, la relance si besoin, attend, reprend le terminal ; stoppée → gardée, finie → retirée.</td><td><code>sh, job, resume</code> → code (128 + signal)</td><td><code>tcsetpgrp</code>, <code>kill</code>, <code>waitpid</code></td><td><code>run_forked</code>, <code>fg</code></td></tr>
+<tr><td><code>wait_job</code> (jobs.c)</td><td><code>waitpid(pid, WUNTRACED)</code> sur chaque processus vivant ; détecte Ctrl-Z (<code>WIFSTOPPED</code>).</td><td><code>job</code> → code</td><td><code>waitpid</code></td><td><code>job_wait_fg</code></td></tr>
+<tr><td><code>jobs_update</code> (jobs.c)</td><td>Applique ce que le handler a noté (SIGCHLD bloqué), signale et retire les tâches finies.</td><td><code>sh, notify</code> → —</td><td><code>sigprocmask</code></td><td><code>repl</code>, <code>jobs</code>/<code>fg</code>/<code>bg</code></td></tr>
+<tr class="grp"><td colspan="5">Commandes internes</td></tr>
+<tr><td><code>run_builtin</code> (builtins.c)</td><td>Cherche le nom dans la table <code>BUILTINS</code> (nom, pointeur de fonction, aide) et l'appelle.</td><td><code>cmd, sh</code> → code</td><td>—</td><td><code>run_pipeline</code>, <code>child_process</code></td></tr>
+<tr><td><code>bi_go</code>, <code>change_dir</code> (builtins.c)</td><td><code>go</code> (seul : <code>$HOME</code> ; <code>-</code> : <code>$OLDPWD</code>) change le dossier <em>du shell</em>, puis <code>PWD</code>/<code>OLDPWD</code>.</td><td>→ 0 / 1</td><td><code>chdir</code>, <code>getcwd</code></td><td><code>run_builtin</code></td></tr>
+<tr><td><code>apply_alias</code> (builtins.c)</td><td>Remplace <code>argv[0]</code> (<code>list</code> → <code>ls</code>, <code>show</code> → <code>cat</code>…) avant le <code>fork</code>.</td><td><code>cmd</code> → 0 / −1</td><td>—</td><td><code>run_pipeline</code></td></tr>
+</table>
+
+<h2>5. Résultats</h2>
+<div class="two avoid">
+<div>
+<table>
+<tr><th>Tests</th><th class="num">Réussis</th></tr>
+<tr><td>Jalon 1 — REPL, 126/127, ligne de 10&nbsp;000 car.</td><td class="num">22</td></tr>
+<tr><td>Jalon 2 — builtins, alias, redirections</td><td class="num">56</td></tr>
+<tr><td>Jalon 3 — pipes, <code>&amp;</code>, signaux, zombies</td><td class="num">47</td></tr>
+<tr><td>Jalon 4 — variables, guillemets</td><td class="num">60</td></tr>
+<tr><td>Jalon 5 — <code>$(…)</code>, <code>.ocshrc</code>, historique</td><td class="num">45</td></tr>
+<tr><td>Jalon 6 — <code>if</code>/<code>for</code>/<code>while</code>, jobs</td><td class="num">84</td></tr>
+<tr><td>Terminal réel (Tab, Ctrl-C/Z/D, <code>fg</code>)</td><td class="num">15</td></tr>
+<tr><th>Total</th><th class="num">329</th></tr>
+</table>
+</div>
+<div>
+<ul>
+<li>Compilation avec <code>-Wall -Wextra -std=c99</code> : <strong>0 warning</strong> (clang et gcc, avec et sans readline).</li>
+<li>Tous les tests passent aussi sous AddressSanitizer + UBSan.</li>
+<li><strong>0 fuite</strong> mémoire (outil <code>leaks</code> sur un ocsh en cours d'exécution) ;
+<code>tests/valgrind.sh</code> permet la même vérification avec valgrind sous Linux.</li>
+<li><strong>0 zombie</strong> (<code>ps</code>), même avec 8 tâches <code>&amp;</code> qui finissent en même temps ; après des
+pipes, seuls les descripteurs 0, 1, 2 restent ouverts.</li>
+<li>La démo imposée (<code>list</code>, <code>go ..</code>, <code>path</code>, <code>say hello &gt; f.txt</code>, <code>show f.txt</code>,
+<code>show f.txt -&gt; wc -l</code>, <code>sleep 10 &amp;</code> + <code>ps</code>, <code>osinfo</code>) fonctionne dans un vrai terminal.</li>
+</ul>
+</div>
+</div>
+
+<h2>6. Liens avec le cours</h2>
+<p><strong>Programme, processus ; <code>fork</code>, <code>exec</code>, <code>wait</code>.</strong> Un processus est un programme en
+cours d'exécution, avec sa mémoire, son PID, ses descripteurs, son répertoire et son environnement.
+<code>fork</code> crée une copie du shell (<em>copy-on-write</em>) ; <code>execvp</code> remplace son image par un autre
+programme, en gardant le PID et les descripteurs : les redirections faites avec <code>dup2</code> avant
+<code>execvp</code> restent donc actives ; <code>waitpid</code> récupère le code de retour. Le répertoire courant étant
+propre à chaque processus, <code>go</code> (cd) doit être un builtin, comme <code>export</code> et <code>quit</code>.</p>
+<p><strong>Zombie et orphelin.</strong> Un fils mort que son père n'a pas encore attendu est un <em>zombie</em> ;
+ocsh l'évite avec <code>waitpid</code> (premier plan) et le handler SIGCHLD (en boucle, car plusieurs SIGCHLD
+simultanés n'en font qu'un). Un <em>orphelin</em> (père mort) est rattaché à <code>init</code>, qui fera le
+<code>wait</code>.</p>
+<p><strong>Tubes (IPC) et signaux.</strong> <code>pipe()</code> crée dans le noyau un tampon partagé par deux processus :
+<code>read</code> bloque s'il est vide, <code>write</code> s'il est plein, et écrire sans lecteur envoie SIGPIPE. Un
+signal est une notification asynchrone ; le handler doit rester minimal (pas de <code>printf</code> ni de
+<code>malloc</code>). Ctrl-C est envoyé au groupe de processus au premier plan : ocsh donne ce rôle à la
+commande avec <code>tcsetpgrp</code>, qui meurt (code 130) pendant que le shell survit.</p>
+<p><strong>Frontière utilisateur / noyau.</strong> Le découpage, l'expansion et <code>if</code>/<code>for</code>/<code>while</code>
+restent en mode utilisateur ; seuls les appels système font passer le processeur en mode noyau.
+Le retour des appels importants (<code>fork</code>, <code>pipe</code>, <code>open</code>, <code>dup2</code>, <code>execvp</code>,
+<code>waitpid</code>…) est vérifié et l'erreur affichée avec <code>perror</code> / <code>strerror(errno)</code>.</p>
+
+<h2>7. Limites</h2>
+<p>Ne sont pas gérés : <code>&amp;&amp;</code>, <code>||</code> et <code>|</code> (refusés avec une erreur de syntaxe ; le pipe
+d'ocsh est <code>-&gt;</code>), <code>2&gt;</code>, <code>$((…))</code>, <code>elif</code>, <code>break</code>, les fonctions, les jokers
+(<code>*</code>), <code>~</code>, les paramètres de script (<code>$1</code>) et les variables locales (toutes les variables
+sont des variables d'environnement). Ces points sont détaillés dans le README.</p>
+
+</body>
+</html>
