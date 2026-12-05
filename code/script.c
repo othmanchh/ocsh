@@ -19,6 +19,7 @@
 #include "expand.h"
 #include "signals.h"
 
+/* Vrai si c est un blanc (espace, tabulation, fin de ligne). */
 static int is_blank(char c)
 {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
@@ -110,6 +111,8 @@ static int add_piece(script_t *sc, const char *start, const char *end)
  */
 static const char *skip_protected(const char *p);
 
+/* Vrai si une zone protégée ('...', "...", `...`, \x ou $(...))
+ * commence en p. */
 static int is_protected_start(const char *p)
 {
     return *p == '\'' || *p == '"' || *p == '`' || *p == '\\' ||
@@ -134,6 +137,8 @@ static const char *skip_double_quoted(const char *p)
     return (*p == '"') ? p + 1 : NULL;
 }
 
+/* Saute la zone protégée qui commence en p (voir le commentaire plus
+ * haut) ; retourne la position juste après, ou NULL si non fermée. */
 static const char *skip_protected(const char *p)
 {
     const char *end;
@@ -146,6 +151,23 @@ static const char *skip_protected(const char *p)
     else                                   /* '...' ou `...` */
         end = strchr(p + 1, *p);
     return (end != NULL) ? end + 1 : NULL;
+}
+
+/*
+ * ocsh ne gère ni « && », ni « || », ni le pipe « | » de bash (son pipe
+ * s'écrit « -> »). Plutôt que de les interpréter de travers (« false &&
+ * say oui » lancerait « false & » puis « say oui »), la ligne est refusée
+ * avec un message clair. Retourne toujours -1.
+ */
+static int unsupported_operator(const char *p)
+{
+    if (p[0] == '|' && p[1] != '|')
+        fprintf(stderr, "ocsh: erreur de syntaxe : « | » n'est pas un "
+                        "opérateur de ocsh (le pipe s'écrit « -> »)\n");
+    else
+        fprintf(stderr, "ocsh: erreur de syntaxe : « %.2s » n'est pas géré "
+                        "par ocsh (utiliser if ... then ... fi)\n", p);
+    return -1;
 }
 
 /* Découpe la ligne en morceaux et les ajoute (add_piece). */
@@ -163,6 +185,8 @@ static int split_line(script_t *sc, const char *line)
             p = next;
         } else if (*p == '#' && (p == line || is_blank(p[-1]))) {
             break;                       /* commentaire : fin de la ligne */
+        } else if (*p == '|' || (*p == '&' && p[1] == '&')) {
+            return unsupported_operator(p); /* | || && : refusés */
         } else if (*p == ';' || *p == '&') {
             const char *end = (*p == '&') ? p + 1 : p; /* garder le & */
             if (add_piece(sc, start, end) != 0)

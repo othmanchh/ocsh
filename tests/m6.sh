@@ -27,6 +27,11 @@ check() {
             "stderr  : [$(cat "$TMP/err")]"; fi
 }
 
+check_err0() {
+    if grep -q -- "$2" "$TMP/err"; then ok "$1"
+    else ko "$1" "stderr = [$(cat "$TMP/err")]"; fi
+}
+
 # check_script <description> <contenu du fichier> <stdout attendu> <code>
 # Lance « ocsh fichier » (mode script).
 check_script() {
@@ -91,6 +96,16 @@ check 'for sans in -> 2'                'for x a b; do say $x; done'     "" 2
 check 'for nom invalide -> 2'           'for 1x in a; do say a; done'    "" 2
 check 'bloc pas fermé à la fin -> 2'    'if true; then say x'            "" 2
 check 'le shell continue après erreur'  'fi'"$NL"'say ok'                "ok" 0
+
+# ---------- opérateurs non gérés : refusés clairement ----------
+check '&& refusé (rien n est exécuté)'  'false && say oui'               "" 2
+check_err0 '  -> message « && »'        '« && » n.est pas géré'
+check '|| refusé'                       'false || say non'               "" 2
+check '| refusé (le pipe est ->)'       'say a | wc'                     "" 2
+check_err0 '  -> message pipe'          'le pipe s.écrit « -> »'
+check 'toute la ligne est refusée'      'say a; true && say b'           "" 2
+check '&& | || entre guillemets : texte' 'say "a && b" '"'c || d'"' e\|f' "a && b c || d e|f" 0
+check '&& dans un commentaire'          'say a # && b'                   "a" 0
 
 # ---------- mode script : ./ocsh fichier ----------
 check_script 'ocsh fichier : exécute et quitte' "say un${NL}say deux" "un${NL}deux" 0
