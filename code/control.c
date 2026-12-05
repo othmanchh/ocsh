@@ -53,6 +53,7 @@ static void free_list(node_list_t *l);
 /* Outils                                                              */
 /* ------------------------------------------------------------------ */
 
+/* Vrai si c est un espace ou une tabulation. */
 static int is_blank(char c)
 {
     return c == ' ' || c == '\t';
@@ -65,6 +66,7 @@ int starts_with_keyword(const char *stmt, const char *kw)
            (stmt[len] == '\0' || is_blank(stmt[len]));
 }
 
+/* Affiche « erreur de syntaxe : msg word » et retourne -1 (échec). */
 static int syntax_error(const char *msg, const char *word)
 {
     fprintf(stderr, "ocsh: erreur de syntaxe : %s%s%s\n", msg,
@@ -72,6 +74,7 @@ static int syntax_error(const char *msg, const char *word)
     return -1;
 }
 
+/* Ajoute un noeud à la fin d'une liste (le tableau double si plein). */
 static int list_add(node_list_t *l, node_t *node)
 {
     if (l->count == l->cap) {
@@ -88,6 +91,7 @@ static int list_add(node_list_t *l, node_t *node)
     return 0;
 }
 
+/* Libère un noeud et, récursivement, toutes ses sous-listes. */
 static void free_node(node_t *node)
 {
     if (node == NULL)
@@ -99,6 +103,7 @@ static void free_node(node_t *node)
     free(node);
 }
 
+/* Libère tous les noeuds d'une liste, puis le tableau lui-même. */
 static void free_list(node_list_t *l)
 {
     for (int i = 0; i < l->count; i++)
@@ -243,6 +248,10 @@ static int must_stop(const shell_t *sh)
     return !sh->running || g_sigint_received;
 }
 
+/*
+ * if : exécute la condition ; si son code de retour vaut 0 (« vrai »),
+ * exécute la branche then, sinon la branche else (si elle existe).
+ */
 static void exec_if(const node_t *node, shell_t *sh)
 {
     exec_list(&node->cond, sh);
@@ -256,6 +265,11 @@ static void exec_if(const node_t *node, shell_t *sh)
         sh->last_status = 0; /* comme bash : aucun bloc exécuté -> 0 */
 }
 
+/*
+ * while : répète « condition puis corps » tant que la condition réussit
+ * (code 0). S'arrête aussi sur Ctrl-C ou quit (must_stop). Le code final
+ * est celui de la dernière commande du corps.
+ */
 static void exec_while(const node_t *node, shell_t *sh)
 {
     int status = 0;
@@ -301,6 +315,11 @@ static void exec_for(const node_t *node, shell_t *sh)
         sh->last_status = status;
 }
 
+/*
+ * Exécute les noeuds d'une liste dans l'ordre. Une commande simple passe
+ * par run_line : ses $VAR sont donc développées AU MOMENT où elle
+ * s'exécute (après les affectations qui la précèdent).
+ */
 static void exec_list(const node_list_t *l, shell_t *sh)
 {
     for (int i = 0; i < l->count && !must_stop(sh); i++) {

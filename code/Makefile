@@ -1,8 +1,12 @@
 # Makefile de ocsh
 #
 #   make         compile le shell (cible all)
+#   make run     compile puis lance le shell interactif
 #   make test    compile puis lance tous les scripts tests/mN.sh
 #   make debug   recompile avec AddressSanitizer + UndefinedBehaviorSanitizer
+#                (ensuite, « make clean && make » pour revenir à la version
+#                normale : make ne voit pas que les .o ont été compilés
+#                avec d'autres options)
 #   make clean   supprime les fichiers produits
 
 CC      = cc
@@ -61,6 +65,9 @@ debug: CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer
 debug: LDFLAGS += -fsanitize=address,undefined
 debug: clean $(BIN)
 
+run: $(BIN)
+	./$(BIN)
+
 test: $(BIN)
 	@for t in ../tests/m*.sh; do bash "$$t" ./$(BIN) || exit 1; done
 	@python3 ../tests/tty_test.py ./$(BIN) $(HAVE_READLINE)
@@ -69,4 +76,4 @@ clean:
 	rm -f $(OBJS) $(BIN)
 	rm -rf $(BIN).dSYM
 
-.PHONY: all clean test debug
+.PHONY: all clean test debug run

@@ -57,6 +57,7 @@ typedef struct {
     const shell_t *sh;  /* pour $? et $!                                  */
 } lexer_t;
 
+/* Affiche « erreur de syntaxe : msg » et retourne PARSE_ERR_SYNTAX. */
 static int syntax_error(const char *msg)
 {
     fprintf(stderr, "ocsh: erreur de syntaxe : %s\n", msg);
@@ -145,6 +146,7 @@ static int push_token(token_list_t *toks, token_type_t type,
     return PARSE_OK;
 }
 
+/* Libère le texte de chaque token, puis le tableau. */
 static void free_tokens(token_list_t *toks)
 {
     for (int i = 0; i < toks->count; i++)
@@ -417,6 +419,12 @@ static int handle_token(const token_list_t *toks, int *i, pipeline_t *pl)
     }
 }
 
+/*
+ * Étape 2 : transforme la liste de tokens en pipeline_t. On commence
+ * une première commande, puis chaque token est traité par handle_token
+ * (« -> » commence la commande suivante). Retourne PARSE_OK ou un code
+ * d'erreur ; une commande sans nom (« say a -> », « > f ») est refusée.
+ */
 static int build_pipeline(const token_list_t *toks, pipeline_t *pl)
 {
     if (toks->count == 0)
@@ -457,6 +465,7 @@ int parse_line(const char *line, pipeline_t *pl, const shell_t *sh)
     return ret;
 }
 
+/* Libère les mots de argv, le tableau argv et les noms de fichiers. */
 static void free_command(command_t *cmd)
 {
     for (int i = 0; i < cmd->argc; i++)

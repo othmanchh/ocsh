@@ -124,6 +124,8 @@ static char **ocsh_completion(const char *text, int start, int end)
     return NULL; /* NULL : readline complète avec les noms de fichiers */
 }
 
+/* Version readline de input_read (mêmes valeurs de retour, sauf 0 :
+ * Ctrl-C est entièrement géré dans on_signal_event). */
 static int read_with_readline(char **line, const char *prompt)
 {
     /* Affiche le prompt et lit la ligne. Ctrl-C est géré à l'intérieur

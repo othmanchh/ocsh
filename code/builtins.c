@@ -154,6 +154,7 @@ static int bi_past(const command_t *cmd, shell_t *sh)
     return 0;
 }
 
+/* osinfo : affiche le nom du cours (commande ajoutée par le sujet). */
 static int bi_osinfo(const command_t *cmd, shell_t *sh)
 {
     (void)cmd;
@@ -249,6 +250,11 @@ static const struct {
 };
 #define NB_ALIASES (sizeof(ALIASES) / sizeof(ALIASES[0]))
 
+/*
+ * info : liste les commandes internes (avec leur aide, tirée du tableau
+ * BUILTINS), les alias et la syntaxe des opérateurs. Les tableaux sont
+ * parcourus : ajouter un builtin met donc l'aide à jour automatiquement.
+ */
 static int bi_info(const command_t *cmd, shell_t *sh)
 {
     (void)cmd;

@@ -17,11 +17,13 @@
 #include "expand.h"
 #include "exec.h"
 
+/* Premier caractère d'un nom de variable : lettre ou '_'. */
 static int is_name_start(char c)
 {
     return isalpha((unsigned char)c) || c == '_';
 }
 
+/* Caractère suivant d'un nom de variable : lettre, chiffre ou '_'. */
 static int is_name_char(char c)
 {
     return isalnum((unsigned char)c) || c == '_';

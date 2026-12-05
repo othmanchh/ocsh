@@ -64,6 +64,13 @@ static void repl(shell_t *sh, int interactive)
     script_finish(&sc, sh);      /* bloc pas fermé à la fin : erreur */
 }
 
+/*
+ * Point d'entrée. Prépare l'état du shell (shell_t), installe les
+ * signaux (sigaction) et, en mode interactif, le contrôle des tâches.
+ * Avec un argument : exécute le script puis quitte ; sinon : boucle REPL.
+ * Retourne le code de la dernière commande (comme bash), ou 127 si le
+ * script n'existe pas.
+ */
 int main(int argc, char **argv)
 {
     shell_t sh;
