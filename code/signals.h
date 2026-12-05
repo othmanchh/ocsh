@@ -39,7 +39,9 @@ int take_child_events(pid_t *pids, int *statuses, int max);
  * À appeler dans le FILS juste après fork() : remet les signaux dans
  * l'état normal pour la commande lancée.
  *   background = 0 : SIGINT par défaut (Ctrl-C tue la commande)
- *   background = 1 : SIGINT ignoré (Ctrl-C ne tue pas les tâches en &)
+ *   background = 1 : SIGINT ignoré (tâche en & sans contrôle des tâches :
+ *                    elle est dans le groupe du shell, Ctrl-C ne doit pas
+ *                    la tuer)
  * SIGTSTP, SIGTTIN, SIGTTOU reviennent au comportement par défaut.
  */
 void reset_child_signals(int background);

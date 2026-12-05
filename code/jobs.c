@@ -201,6 +201,7 @@ static const char *state_name(job_state_t s)
     return (s == JOB_STOPPED) ? "Stoppé  " : "Terminé ";
 }
 
+/* Affiche une tâche : « [n]  état  commande » (sur stderr, comme bash). */
 static void print_job(const job_t *job)
 {
     fprintf(stderr, "[%d]  %s  %s\n", job->id, state_name(job->state),
@@ -330,10 +331,17 @@ static job_t *find_job(const command_t *cmd, shell_t *sh)
     return NULL;
 }
 
+/*
+ * Les trois commandes commencent par jobs_update : une tâche a pu se
+ * terminer pendant que l'utilisateur tapait la commande. En mode
+ * interactif, elle est alors signalée (« [1]  Terminé ... ») avant d'être
+ * retirée de la table ; sinon « fg » répondrait « aucune tâche » sans
+ * explication.
+ */
 int builtin_jobs(const command_t *cmd, shell_t *sh)
 {
     (void)cmd;
-    jobs_update(sh, 0);
+    jobs_update(sh, sh->job_control);
     for (int i = 0; i < sh->jobs.count; i++)
         print_job(sh->jobs.items[i]);
     return 0;
@@ -341,7 +349,7 @@ int builtin_jobs(const command_t *cmd, shell_t *sh)
 
 int builtin_fg(const command_t *cmd, shell_t *sh)
 {
-    jobs_update(sh, 0);
+    jobs_update(sh, sh->job_control);
     job_t *job = find_job(cmd, sh);
     if (job == NULL)
         return 1;
@@ -352,7 +360,7 @@ int builtin_fg(const command_t *cmd, shell_t *sh)
 
 int builtin_bg(const command_t *cmd, shell_t *sh)
 {
-    jobs_update(sh, 0);
+    jobs_update(sh, sh->job_control);
     job_t *job = find_job(cmd, sh);
     if (job == NULL)
         return 1;

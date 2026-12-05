@@ -205,7 +205,12 @@ static void child_process(const pipeline_t *pl, int i, shell_t *sh,
     const command_t *cmd = &pl->cmds[i];
 
     join_job_group(sh, pgid, pl->background);
-    reset_child_signals(pl->background);
+    /* SIGINT n'est ignoré pour une tâche « & » que SANS contrôle des
+     * tâches : tous les processus sont alors dans le groupe du shell et
+     * recevraient Ctrl-C. Avec le contrôle des tâches, la tâche a son
+     * propre groupe : elle ne reçoit pas Ctrl-C en arrière-plan, mais doit
+     * pouvoir le recevoir si « fg » la remet au premier plan. */
+    reset_child_signals(pl->background && !sh->job_control);
     if (fds[0] != -1)
         close(fds[0]);
     plug(in_fd, STDIN_FILENO);

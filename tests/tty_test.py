@@ -183,6 +183,24 @@ out = read_until(fd, "130\r\n", 2)
 check("fg au premier plan, puis Ctrl-C : $? = 130", printed("130", out), out)
 
 read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"sleep 60 &\n")         # tâche lancée avec &, puis fg :
+type_keys(fd, b"fg\n")                 # Ctrl-C doit la tuer (SIGINT ne doit
+pump(fd, 0.3)                          # pas rester ignoré)
+type_keys(fd, b"\x03")
+read_until(fd, "ocsh> ", 3)
+type_keys(fd, b"say $?\n")
+out = read_until(fd, "130\r\n", 2)
+check("sleep 60 & puis fg puis Ctrl-C : $? = 130", printed("130", out), out)
+
+read_until(fd, "ocsh> ", 1)
+type_keys(fd, b"sleep 1 &\n")          # tâche finie AVANT le fg :
+pump(fd, 1.5)                          # fg doit d'abord dire « Terminé »
+type_keys(fd, b"fg\n")
+out = read_until(fd, "aucune", 2) + read_until(fd, "ocsh> ", 1)
+check("fg sur une tâche déjà finie : « Terminé » puis « aucune tâche »",
+      "Terminé   sleep 1" in out and "aucune tâche" in out, out)
+
+read_until(fd, "ocsh> ", 1)
 type_keys(fd, b"sleep 0.2 &\n")        # fin d'une tâche signalée au prompt
 pump(fd, 0.6)
 type_keys(fd, b"\n")
